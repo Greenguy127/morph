@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { saveVideo, videoFilePath, videoResponse } from "./video-store";
+import { writeFile } from "node:fs/promises";
+import { reserveVideo, saveVideo, videoFilePath, videoResponse } from "./video-store";
 
 describe("video store", () => {
   it("serves the saved bytes for playback and download", async () => {
@@ -40,5 +41,33 @@ describe("video store", () => {
   it("rejects ids that escape the video directory", () => {
     assert.equal(videoFilePath("../secret"), null);
     assert.equal(videoFilePath("not-a-uuid"), null);
+  });
+
+  it("serves a reserved video only after it is committed", async () => {
+    const slot = await reserveVideo();
+    await writeFile(slot.partPath, "streamed-to-disk");
+    const early = await videoResponse(
+      slot.id,
+      new Request(`http://localhost/api/videos/${slot.id}`),
+    );
+    assert.equal(early.status, 404);
+    await slot.commit();
+    const ready = await videoResponse(
+      slot.id,
+      new Request(`http://localhost/api/videos/${slot.id}`),
+    );
+    assert.equal(ready.status, 200);
+    assert.equal(await ready.text(), "streamed-to-disk");
+  });
+
+  it("abort removes the partial file", async () => {
+    const slot = await reserveVideo();
+    await writeFile(slot.partPath, "half");
+    await slot.abort();
+    const gone = await videoResponse(
+      slot.id,
+      new Request(`http://localhost/api/videos/${slot.id}`),
+    );
+    assert.equal(gone.status, 404);
   });
 });

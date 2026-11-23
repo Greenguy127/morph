@@ -3,8 +3,8 @@ import { createFalGateway } from "@/lib/fal-gateway";
 import { prepareFrame } from "@/lib/images";
 import { runMorph } from "@/lib/morph";
 import { downloadProviderVideo } from "@/lib/provider-video";
-import { saveVideo } from "@/lib/video-store";
-import { burnAiWatermark } from "@/lib/watermark";
+import { reserveVideo } from "@/lib/video-store";
+import { burnAiWatermarkFile } from "@/lib/watermark";
 import { handleTransform } from "./handler";
 
 export const maxDuration = 800;
@@ -26,7 +26,7 @@ export async function POST(request: Request) {
     prepare: prepareFrame,
     run: (args) => runMorph({ ...args, gateway: createFalGateway() }),
     download: downloadProviderVideo,
-    watermark: burnAiWatermark,
-    save: saveVideo,
+    watermark: burnAiWatermarkFile,
+    reserve: reserveVideo,
   });
 }

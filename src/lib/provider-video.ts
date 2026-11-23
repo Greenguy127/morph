@@ -1,3 +1,7 @@
+import { createWriteStream } from "node:fs";
+import { rm } from "node:fs/promises";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { MorphError } from "@/lib/errors";
 
 const MAX_BYTES = 100 * 1024 * 1024;
@@ -39,10 +43,15 @@ export function assertAllowedVideoUrl(raw: string): URL {
   return url;
 }
 
+/**
+ * Streams the provider video straight to `destPath` (never holding the clip in
+ * memory) and returns the number of bytes written.
+ */
 export async function downloadProviderVideo(
   rawUrl: string,
+  destPath: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<Buffer> {
+): Promise<number> {
   let current = rawUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -50,6 +59,7 @@ export async function downloadProviderVideo(
     const response = await fetchImpl(url, { redirect: "manual" });
 
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
       const location = response.headers.get("location");
       if (!location) {
         throw new MorphError(
@@ -61,7 +71,8 @@ export async function downloadProviderVideo(
       continue;
     }
 
-    if (!response.ok) {
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
       throw new MorphError(
         "result",
         "The video finished, but it could not be downloaded. Try again.",
@@ -70,20 +81,51 @@ export async function downloadProviderVideo(
 
     const lengthHeader = response.headers.get("content-length");
     if (lengthHeader && Number(lengthHeader) > MAX_BYTES) {
+      await response.body.cancel().catch(() => undefined);
       throw new MorphError(
         "result",
         "The video finished, but it was too large to save.",
       );
     }
 
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length === 0 || bytes.length > MAX_BYTES) {
+    let written = 0;
+    let tooLarge = false;
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        written += chunk.length;
+        if (written > MAX_BYTES) {
+          tooLarge = true;
+          callback(new Error("too large"));
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
+
+    try {
+      await pipeline(
+        Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+        counter,
+        createWriteStream(destPath),
+      );
+    } catch {
+      await rm(destPath, { force: true });
+      throw new MorphError(
+        "result",
+        tooLarge
+          ? "The video finished, but it was too large to save."
+          : "The video finished, but it could not be downloaded. Try again.",
+      );
+    }
+
+    if (written === 0) {
+      await rm(destPath, { force: true });
       throw new MorphError(
         "result",
         "The video finished, but it could not be downloaded. Try again.",
       );
     }
-    return bytes;
+    return written;
   }
 
   throw new MorphError(

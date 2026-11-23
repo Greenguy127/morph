@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -44,6 +44,36 @@ export async function saveVideo(bytes: Buffer) {
   await writeFile(path.join(DIRECTORY, `${id}.mp4`), bytes);
   await prune();
   return id;
+}
+
+export type VideoSlot = {
+  id: string;
+  /** Write the finished video here; it is not served until {@link commit}. */
+  partPath: string;
+  commit: () => Promise<void>;
+  abort: () => Promise<void>;
+};
+
+/**
+ * Reserves a place on disk for a new video so it can be written file to file
+ * without ever holding the whole clip in memory.
+ */
+export async function reserveVideo(): Promise<VideoSlot> {
+  await mkdir(DIRECTORY, { recursive: true });
+  const id = randomUUID();
+  const finalPath = path.join(DIRECTORY, `${id}.mp4`);
+  const partPath = path.join(DIRECTORY, `${id}.part`);
+  return {
+    id,
+    partPath,
+    async commit() {
+      await rename(partPath, finalPath);
+      await prune();
+    },
+    async abort() {
+      await rm(partPath, { force: true });
+    },
+  };
 }
 
 function webStream(filePath: string, start?: number, end?: number) {

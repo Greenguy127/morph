@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { ImagePrepareError, logFailure, toClientMessage } from "@/lib/errors";
 import type { ProgressUpdate } from "@/lib/morph";
 
@@ -12,9 +15,21 @@ export type TransformDeps = {
     onProgress: (update: ProgressUpdate) => void;
     signal: AbortSignal;
   }) => Promise<string>;
-  download: (url: string) => Promise<Buffer>;
-  watermark: (video: Buffer, signal?: AbortSignal) => Promise<Buffer>;
-  save: (video: Buffer) => Promise<string>;
+  /** Streams the provider video to `destPath`. */
+  download: (url: string, destPath: string) => Promise<unknown>;
+  /** Reads `inputPath`, burns the AI mark, writes `outputPath`. */
+  watermark: (
+    inputPath: string,
+    outputPath: string,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  /** Reserves the on-disk slot for the finished video. */
+  reserve: () => Promise<{
+    id: string;
+    partPath: string;
+    commit: () => Promise<void>;
+    abort: () => Promise<void>;
+  }>;
 };
 
 function jsonError(status: number, error: string) {
@@ -41,6 +56,15 @@ function checkFile(file: FormDataEntryValue | null, label: "1" | "2") {
   return null;
 }
 
+async function frameFile(
+  file: File,
+  name: string,
+  prepare: TransformDeps["prepare"],
+) {
+  const frame = await prepare(Buffer.from(await file.arrayBuffer()));
+  return new File([new Uint8Array(frame)], name, { type: "image/jpeg" });
+}
+
 export async function handleTransform(
   request: Request,
   deps: TransformDeps,
@@ -63,15 +87,11 @@ export async function handleTransform(
     );
   }
 
-  let startBuffer: Buffer;
-  let endBuffer: Buffer;
+  let startFrame: File;
+  let endFrame: File;
   try {
-    startBuffer = await deps.prepare(
-      Buffer.from(await (image1 as File).arrayBuffer()),
-    );
-    endBuffer = await deps.prepare(
-      Buffer.from(await (image2 as File).arrayBuffer()),
-    );
+    startFrame = await frameFile(image1 as File, "start.jpg", deps.prepare);
+    endFrame = await frameFile(image2 as File, "end.jpg", deps.prepare);
   } catch (error) {
     if (error instanceof ImagePrepareError) return jsonError(400, error.message);
     logFailure(error);
@@ -88,6 +108,8 @@ export async function handleTransform(
           encoder.encode(`data: ${JSON.stringify(payload)}\n\n`),
         );
       };
+      let workDir: string | undefined;
+      let slot: Awaited<ReturnType<TransformDeps["reserve"]>> | undefined;
       const ping = setInterval(() => {
         if (closed) return;
         try {
@@ -104,12 +126,8 @@ export async function handleTransform(
           percent: 12,
         });
         const providerUrl = await deps.run({
-          start: new File([new Uint8Array(startBuffer)], "start.jpg", {
-            type: "image/jpeg",
-          }),
-          end: new File([new Uint8Array(endBuffer)], "end.jpg", {
-            type: "image/jpeg",
-          }),
+          start: startFrame,
+          end: endFrame,
           signal: request.signal,
           onProgress: (update) => send({ type: "progress", ...update }),
         });
@@ -117,10 +135,19 @@ export async function handleTransform(
         if (request.signal.aborted) return;
 
         send({ type: "progress", message: "Adding the AI mark", percent: 90 });
-        const raw = await deps.download(providerUrl);
-        const marked = await deps.watermark(raw, request.signal);
-        if (request.signal.aborted) return;
-        const id = await deps.save(marked);
+        workDir = await mkdtemp(path.join(tmpdir(), "morph-job-"));
+        const rawPath = path.join(workDir, "provider.mp4");
+        await deps.download(providerUrl, rawPath);
+        slot = await deps.reserve();
+        await deps.watermark(rawPath, slot.partPath, request.signal);
+        await rm(rawPath, { force: true });
+        if (request.signal.aborted) {
+          await slot.abort();
+          return;
+        }
+        await slot.commit();
+        const id = slot.id;
+        slot = undefined;
         send({
           type: "complete",
           videoUrl: `/api/videos/${id}`,
@@ -131,6 +158,12 @@ export async function handleTransform(
         logFailure(error);
         send({ type: "error", message: toClientMessage(error) });
       } finally {
+        if (slot) await slot.abort().catch(() => undefined);
+        if (workDir) {
+          await rm(workDir, { recursive: true, force: true }).catch(
+            () => undefined,
+          );
+        }
         clearInterval(ping);
         closed = true;
         try {

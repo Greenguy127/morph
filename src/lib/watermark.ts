@@ -16,6 +16,10 @@ const FONT_CANDIDATES = [
   "C:\\Windows\\Fonts\\arial.ttf",
 ];
 
+const FFMPEG_ENCODE_THREADS = process.env.MORPH_FFMPEG_THREADS?.match(/^[1-4]$/)
+  ? process.env.MORPH_FFMPEG_THREADS
+  : "1";
+
 function escapeFilterValue(value: string) {
   return value.replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
 }
@@ -124,19 +128,31 @@ async function probeHeight(filePath: string, signal?: AbortSignal) {
 }
 
 /**
- * Burns a small "AI" label into the top-right corner of every frame.
- * The returned file is the one played and downloaded.
+ * Burns a small "AI" label into the top-right corner of every frame, reading
+ * `inputPath` and writing `outputPath` (file to file, so the clip is never held
+ * in Node's memory). ffmpeg is kept deliberately small: one decode thread, one
+ * filter thread, one x264 thread, no B-frames and a short lookahead, so its peak
+ * memory stays low enough for a 512 MB container. Only one ffmpeg runs at a
+ * time; extra jobs wait their turn.
  */
-export async function burnAiWatermark(
-  input: Buffer,
+export function burnAiWatermarkFile(
+  inputPath: string,
+  outputPath: string,
   signal?: AbortSignal,
-): Promise<Buffer> {
-  const directory = await mkdtemp(path.join(tmpdir(), "morph-wm-"));
-  const inputPath = path.join(directory, "in.mp4");
-  const outputPath = path.join(directory, "out.mp4");
+): Promise<void> {
+  const turn = queue.then(() => encodeWithWatermark(inputPath, outputPath, signal));
+  queue = turn.catch(() => undefined);
+  return turn;
+}
 
+let queue: Promise<unknown> = Promise.resolve();
+
+async function encodeWithWatermark(
+  inputPath: string,
+  outputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
   try {
-    await writeFile(inputPath, input);
     const height = await probeHeight(inputPath, signal);
     const font = escapeFilterValue(await findFont());
     const fontSize = Math.max(22, Math.round(height / 18));
@@ -158,8 +174,13 @@ export async function burnAiWatermark(
       "ffmpeg",
       [
         "-y",
+        "-nostdin",
+        "-threads",
+        "1",
         "-i",
         inputPath,
+        "-filter_threads",
+        "1",
         "-vf",
         filter,
         "-map",
@@ -168,28 +189,48 @@ export async function burnAiWatermark(
         "0:a?",
         "-c:v",
         "libx264",
+        "-threads",
+        FFMPEG_ENCODE_THREADS,
         "-preset",
         "veryfast",
         "-crf",
         "18",
+        "-x264-params",
+        "bframes=0:rc-lookahead=5:sync-lookahead=0",
         "-pix_fmt",
         "yuv420p",
         "-c:a",
         "copy",
         "-movflags",
         "+faststart",
+        "-f",
+        "mp4",
         outputPath,
       ],
       signal,
     );
-
-    return await readFile(outputPath);
   } catch (error) {
+    await rm(outputPath, { force: true });
     if (error instanceof MorphError) throw error;
     throw new MorphError(
       "watermark",
       "The AI mark could not be added to the video.",
     );
+  }
+}
+
+/** Buffer convenience wrapper around {@link burnAiWatermarkFile} (tests, tools). */
+export async function burnAiWatermark(
+  input: Buffer,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const directory = await mkdtemp(path.join(tmpdir(), "morph-wm-"));
+  const inputPath = path.join(directory, "in.mp4");
+  const outputPath = path.join(directory, "out.mp4");
+  try {
+    await writeFile(inputPath, input);
+    await burnAiWatermarkFile(inputPath, outputPath, signal);
+    return await readFile(outputPath);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { MorphError } from "@/lib/errors";
 import { handleTransform, type TransformDeps } from "./handler";
@@ -23,15 +26,21 @@ async function events(response: Response) {
 }
 
 function deps(overrides: Partial<TransformDeps> = {}): TransformDeps & {
-  watermarked: Buffer[];
-  saved: Buffer[];
+  watermarked: string[];
+  saved: string[];
+  aborted: number;
 } {
   const state = {
-    watermarked: [] as Buffer[],
-    saved: [] as Buffer[],
+    watermarked: [] as string[],
+    saved: [] as string[],
+    aborted: 0,
   };
   return {
-    ...state,
+    watermarked: state.watermarked,
+    saved: state.saved,
+    get aborted() {
+      return state.aborted;
+    },
     hasKey: () => true,
     prepare: async (input) => input,
     async run({ onProgress }) {
@@ -41,17 +50,29 @@ function deps(overrides: Partial<TransformDeps> = {}): TransformDeps & {
       });
       return "https://v3.fal.media/files/raw.mp4";
     },
-    async download(url) {
+    async download(url, destPath) {
       assert.equal(url, "https://v3.fal.media/files/raw.mp4");
-      return Buffer.from("provider-video");
+      await writeFile(destPath, "provider-video");
     },
-    async watermark(video) {
-      state.watermarked.push(video);
-      return Buffer.from("marked-video");
+    async watermark(inputPath, outputPath) {
+      state.watermarked.push((await readFile(inputPath)).toString());
+      await writeFile(outputPath, "marked-video");
     },
-    async save(video) {
-      state.saved.push(video);
-      return "11111111-1111-4111-8111-111111111111";
+    async reserve() {
+      const directory = await mkdtemp(path.join(tmpdir(), "morph-test-slot-"));
+      const partPath = path.join(directory, "slot.part");
+      return {
+        id: "11111111-1111-4111-8111-111111111111",
+        partPath,
+        async commit() {
+          state.saved.push((await readFile(partPath)).toString());
+          await rm(directory, { recursive: true, force: true });
+        },
+        async abort() {
+          state.aborted += 1;
+          await rm(directory, { recursive: true, force: true });
+        },
+      };
     },
     ...overrides,
   };
@@ -99,8 +120,9 @@ describe("handleTransform", () => {
       "/api/videos/11111111-1111-4111-8111-111111111111?download=1",
     );
     assert.equal(JSON.stringify(payload).includes("fal.media"), false);
-    assert.equal(fake.watermarked[0]?.toString(), "provider-video");
-    assert.equal(fake.saved[0]?.toString(), "marked-video");
+    assert.equal(fake.watermarked[0], "provider-video");
+    assert.equal(fake.saved[0], "marked-video");
+    assert.equal(fake.aborted, 0);
     assert.ok(payload.some((item) => item.message === "Adding the AI mark"));
   });
 
@@ -144,5 +166,6 @@ describe("handleTransform", () => {
     );
     assert.match(String(payload.at(-1)?.message), /AI mark/);
     assert.equal(fake.saved.length, 0);
+    assert.equal(fake.aborted, 1);
   });
 });

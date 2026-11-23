@@ -1,6 +1,10 @@
 import sharp from "sharp";
 import { ImagePrepareError } from "@/lib/errors";
 
+// Keep libvips small: one worker thread and no operation cache.
+sharp.concurrency(1);
+sharp.cache(false);
+
 const MIN_EDGE = 300;
 const MAX_EDGE = 1920;
 const MIN_ASPECT = 0.4;
