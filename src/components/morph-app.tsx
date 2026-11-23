@@ -3,6 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  isNoResponseNetworkError,
+  reachServerMessage,
+  waitForHealth,
+} from "@/lib/wake-server";
 
 const PASSCODE_KEY = "morph-passcode";
 
@@ -124,6 +129,22 @@ export function MorphApp() {
     };
   }, []);
 
+  useEffect(() => {
+    const wake = () => {
+      void waitForHealth({ timeoutMs: 15_000 });
+    };
+    wake();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") wake();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", wake);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", wake);
+    };
+  }, []);
+
   function choose(which: "first" | "second", file: File | undefined) {
     if (busy) return;
     if (!file) return;
@@ -147,19 +168,46 @@ export function MorphApp() {
     setError(null);
     setVideoUrl(null);
     setDownloadUrl(null);
-    setProgress({ message: "Uploading both photos", percent: 8 });
+    setProgress({ message: "Waking up the server…", percent: 4 });
 
-    const body = new FormData();
-    body.set("image1", first.file);
-    body.set("image2", second.file);
-
-    try {
-      const response = await fetch("/api/transform", {
+    const post = () => {
+      const body = new FormData();
+      body.set("image1", first.file);
+      body.set("image2", second.file);
+      return fetch("/api/transform", {
         method: "POST",
         body,
         cache: "no-store",
         headers: passcode ? { "X-Morph-Passcode": passcode } : undefined,
       });
+    };
+
+    try {
+      const awake = await waitForHealth();
+      if (!awake) {
+        setProgress(null);
+        setError(reachServerMessage());
+        return;
+      }
+
+      let response: Response | undefined;
+      let retriesLeft = 2;
+      while (!response) {
+        setProgress({ message: "Uploading both photos", percent: 8 });
+        try {
+          response = await post();
+        } catch (error) {
+          if (!isNoResponseNetworkError(error) || retriesLeft === 0) throw error;
+          retriesLeft -= 1;
+          setProgress({ message: "Waking up the server…", percent: 4 });
+          const ready = await waitForHealth();
+          if (!ready) {
+            setProgress(null);
+            setError(reachServerMessage());
+            return;
+          }
+        }
+      }
       if (response.status === 401) {
         localStorage.removeItem(PASSCODE_KEY);
         setPasscode("");
@@ -219,15 +267,15 @@ export function MorphApp() {
       }
     } catch (caught) {
       setProgress(null);
-      const message =
-        caught instanceof Error
-          ? caught.message
-          : "The transformation failed. Try again in a moment.";
-      setError(
-        /failed to fetch|networkerror|network error/i.test(message)
-          ? "You appear to be offline. Reconnect and try again."
-          : message,
-      );
+      if (isNoResponseNetworkError(caught)) {
+        setError(reachServerMessage());
+      } else {
+        const message =
+          caught instanceof Error
+            ? caught.message
+            : "The transformation failed. Try again in a moment.";
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
