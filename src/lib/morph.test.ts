@@ -6,7 +6,7 @@ import {
   MORPH_DURATION_SECONDS,
   MORPH_CFG_SCALE,
   MORPH_NEGATIVE_PROMPT,
-  MORPH_PROMPT,
+  REGION_PROMPTS,
   buildMorphInput,
   runMorph,
   type FalGateway,
@@ -44,7 +44,7 @@ function gateway(overrides: Partial<FalGateway> = {}): FalGateway & {
 
 describe("buildMorphInput", () => {
   it("locks the first frame, last frame, and a 10 second duration", () => {
-    const input = buildMorphInput("https://cdn.example/a.jpg", "https://cdn.example/b.jpg");
+    const input = buildMorphInput("https://cdn.example/a.jpg", "https://cdn.example/b.jpg", "torso");
     assert.equal(FAL_ENDPOINT, "fal-ai/kling-video/v3/pro/image-to-video");
     assert.deepEqual(Object.keys(input).sort(), [
       "cfg_scale",
@@ -66,15 +66,20 @@ describe("buildMorphInput", () => {
     assert.equal("enable_safety_checker" in input, false);
 
     // Motion comes first, and the prompt stays short.
-    assert.match(MORPH_PROMPT, /^Slow, continuous physical morph/);
-    assert.ok(MORPH_PROMPT.length < 500, `prompt is ${MORPH_PROMPT.length} chars`);
-    assert.match(MORPH_PROMPT, /proportions swell and shrink/);
-    assert.match(MORPH_PROMPT, /stretch and reshape/);
-    assert.match(MORPH_PROMPT, /silhouette changes fluidly and gradually/);
-    assert.match(MORPH_PROMPT, /fully visible and uncovered/);
-    assert.match(MORPH_PROMPT, /swaying and jiggling/);
+    assert.match(REGION_PROMPTS.torso, /^Slow, continuous physical morph/);
+    assert.ok(REGION_PROMPTS.torso.length < 500, `prompt is ${REGION_PROMPTS.torso.length} chars`);
+    assert.match(REGION_PROMPTS.torso, /torso and arms gradually grow, shrink, stretch, and reshape/);
+    assert.match(REGION_PROMPTS.face, /facial features and head shape gradually reshape/);
+    assert.match(REGION_PROMPTS.hips, /hips and legs gradually grow, shrink, stretch, and reshape/);
+    for (const region of ["face", "torso", "hips"] as const) {
+      assert.ok(REGION_PROMPTS[region].length < 600);
+      assert.doesNotMatch(REGION_PROMPTS[region], /curtain|cloth|fabric|clothing|reveal/i);
+    }
+    assert.equal(input.prompt, REGION_PROMPTS.torso);
+    assert.match(REGION_PROMPTS.torso, /fully visible and uncovered/);
+    assert.match(REGION_PROMPTS.torso, /swaying and jiggling/);
     // Naming the unwanted reveal in the positive prompt can summon it.
-    assert.doesNotMatch(MORPH_PROMPT, /curtain|cloth|fabric|clothing|reveal/i);
+    assert.doesNotMatch(REGION_PROMPTS.torso, /curtain|cloth|fabric|clothing|reveal/i);
 
     assert.match(MORPH_NEGATIVE_PROMPT, /curtain/);
     assert.match(MORPH_NEGATIVE_PROMPT, /clothing pulled open/);
@@ -89,6 +94,7 @@ describe("runMorph", () => {
     await assert.rejects(
       () =>
         runMorph({
+          region: "torso",
           start: new Blob(["a"]),
           end: new Blob(["b"]),
           hasKey: () => false,
@@ -112,6 +118,7 @@ describe("runMorph", () => {
   it("submits image 1 as the first frame and image 2 as the last frame", async () => {
     const fake = gateway();
     const url = await runMorph({
+      region: "torso",
       start: new Blob(["start"]),
       end: new Blob(["end"]),
       hasKey: () => true,
@@ -130,6 +137,7 @@ describe("runMorph", () => {
     const messages: string[] = [];
     let checks = 0;
     const url = await runMorph({
+      region: "torso",
       start: new Blob(["a"]),
       end: new Blob(["b"]),
       hasKey: () => true,
@@ -160,6 +168,7 @@ describe("runMorph", () => {
     await assert.rejects(
       () =>
         runMorph({
+          region: "torso",
           start: new Blob(["a"]),
           end: new Blob(["b"]),
           hasKey: () => true,
@@ -180,6 +189,7 @@ describe("runMorph", () => {
     await assert.rejects(
       () =>
         runMorph({
+          region: "torso",
           start: new Blob(["a"]),
           end: new Blob(["b"]),
           hasKey: () => true,

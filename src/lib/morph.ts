@@ -3,6 +3,7 @@ import {
   mapProviderError,
   type MorphErrorKind,
 } from "@/lib/errors";
+import type { Region } from "@/lib/regions";
 
 /**
  * Kling 3.0 Pro image-to-video. Schema checked against fal on 2026-12-07:
@@ -21,17 +22,32 @@ export const MORPH_DURATION_SECONDS = "10" as const;
 /** Modestly above the 0.5 default so the model follows the morph prompt more closely. */
 export const MORPH_CFG_SCALE = 0.7;
 
-export const MORPH_PROMPT = [
-  "Slow, continuous physical morph in one unbroken shot, camera nearly still.",
-  "The subject's body proportions swell and shrink, the torso and limbs stretch and reshape, and the silhouette changes fluidly and gradually, second by second, from the opening frame into the closing frame.",
-  "The subject stays fully visible and uncovered the entire time, gently swaying and jiggling.",
-  "Finish on the closing frame.",
-].join(" ");
+const PROMPT_TAIL =
+  "The close-up framing stays the same for the whole clip, and it stays fully visible and uncovered the entire time, gently swaying and jiggling. Finish on the closing frame.";
+
+export const REGION_PROMPTS: Record<Region, string> = {
+  face: [
+    "Slow, continuous physical morph in one unbroken close-up of the face and head, camera nearly still.",
+    "The facial features and head shape gradually reshape: the skull, jaw, cheeks, nose, eyes, and hairline swell, shrink, and change proportions fluidly, second by second, from the opening frame into the closing frame.",
+    PROMPT_TAIL,
+  ].join(" "),
+  torso: [
+    "Slow, continuous physical morph in one unbroken close-up of the torso and arms, camera nearly still.",
+    "The torso and arms gradually grow, shrink, stretch, and reshape: the chest, waist, shoulders, and arms change size and proportions fluidly, second by second, from the opening frame into the closing frame.",
+    PROMPT_TAIL,
+  ].join(" "),
+  hips: [
+    "Slow, continuous physical morph in one unbroken close-up of the hips and legs, camera nearly still.",
+    "The hips and legs gradually grow, shrink, stretch, and reshape: the hips, thighs, and legs change size and proportions and the silhouette changes fluidly, second by second, from the opening frame into the closing frame.",
+    PROMPT_TAIL,
+  ].join(" "),
+};
 
 export const MORPH_NEGATIVE_PROMPT = [
   "cuts, jump cuts, scene change, scene transition, fade, dissolve, crossfade, wipe, flash",
   "curtain, cloth falling, fabric dropping over the subject, clothing pulled open, jacket opening, outfit reveal",
   "occlusion, subject covered, subject hidden, instant swap, sudden replacement, multi-shot",
+  "camera zoom out, pull back, zooming out to show the full body",
   "blur, distort, low quality",
 ].join(", ");
 
@@ -45,9 +61,13 @@ export type MorphInput = {
   generate_audio: false;
 };
 
-export function buildMorphInput(startUrl: string, endUrl: string): MorphInput {
+export function buildMorphInput(
+  startUrl: string,
+  endUrl: string,
+  region: Region,
+): MorphInput {
   return {
-    prompt: MORPH_PROMPT,
+    prompt: REGION_PROMPTS[region],
     negative_prompt: MORPH_NEGATIVE_PROMPT,
     cfg_scale: MORPH_CFG_SCALE,
     start_image_url: startUrl,
@@ -96,6 +116,7 @@ export async function runMorph(options: {
   start: Blob;
   end: Blob;
   gateway: FalGateway;
+  region: Region;
   onProgress: (update: ProgressUpdate) => void;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
@@ -129,7 +150,7 @@ export async function runMorph(options: {
 
   options.onProgress({ message: "Starting the transformation", percent: 32 });
   const { requestId } = await options.gateway.submit(
-    buildMorphInput(startUrl, endUrl),
+    buildMorphInput(startUrl, endUrl, options.region),
   );
 
   const started = now();

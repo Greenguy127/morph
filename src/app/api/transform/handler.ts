@@ -2,16 +2,23 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ImagePrepareError, logFailure, toClientMessage } from "@/lib/errors";
+import {
+  cropToPixels,
+  extractCrop,
+  matchRectAspects,
+  orientImage,
+} from "@/lib/images";
 import type { ProgressUpdate } from "@/lib/morph";
+import { isRegion, parseCrop, presetCrop, type Region } from "@/lib/regions";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 export type TransformDeps = {
   hasKey: () => boolean;
-  prepare: (input: Buffer) => Promise<Buffer>;
   run: (args: {
     start: Blob;
     end: Blob;
+    region: Region;
     onProgress: (update: ProgressUpdate) => void;
     signal: AbortSignal;
   }) => Promise<string>;
@@ -56,13 +63,16 @@ function checkFile(file: FormDataEntryValue | null, label: "1" | "2") {
   return null;
 }
 
-async function frameFile(
-  file: File,
-  name: string,
-  prepare: TransformDeps["prepare"],
-) {
-  const frame = await prepare(Buffer.from(await file.arrayBuffer()));
-  return new File([new Uint8Array(frame)], name, { type: "image/jpeg" });
+/**
+ * One transform at a time per server process. Render's free plan has 512 MB,
+ * and each job holds decoded photos plus an ffmpeg watermark pass.
+ */
+let jobChain: Promise<unknown> = Promise.resolve();
+
+function enqueueJob<T>(job: () => Promise<T>): Promise<T> {
+  const turn = jobChain.then(job, job);
+  jobChain = turn.catch(() => undefined);
+  return turn;
 }
 
 export async function handleTransform(
@@ -87,16 +97,11 @@ export async function handleTransform(
     );
   }
 
-  let startFrame: File;
-  let endFrame: File;
-  try {
-    startFrame = await frameFile(image1 as File, "start.jpg", deps.prepare);
-    endFrame = await frameFile(image2 as File, "end.jpg", deps.prepare);
-  } catch (error) {
-    if (error instanceof ImagePrepareError) return jsonError(400, error.message);
-    logFailure(error);
-    return jsonError(400, "Those photos could not be read. Try a JPEG or PNG.");
+  const regionValue = form.get("region");
+  if (!isRegion(regionValue)) {
+    return jsonError(400, "Choose Face & Head, Torso & Arms, or Hips & Legs.");
   }
+  const region: Region = regionValue;
 
   const encoder = new TextEncoder();
   let closed = false;
@@ -120,38 +125,84 @@ export async function handleTransform(
       }, 15000);
 
       try {
-        send({
-          type: "progress",
-          message: "Uploading both photos",
-          percent: 12,
-        });
-        const providerUrl = await deps.run({
-          start: startFrame,
-          end: endFrame,
-          signal: request.signal,
-          onProgress: (update) => send({ type: "progress", ...update }),
-        });
+        await enqueueJob(async () => {
+          send({
+            type: "progress",
+            message: "Cropping both photos to the chosen area",
+            percent: 10,
+          });
+          let startFrame: File;
+          let endFrame: File;
+          try {
+            // Decode each photo once, one after the other, to keep memory low.
+            const startImage = await orientImage(
+              Buffer.from(await (image1 as File).arrayBuffer()),
+            );
+            const endImage = await orientImage(
+              Buffer.from(await (image2 as File).arrayBuffer()),
+            );
+            const startCrop =
+              parseCrop(form.get("crop1")) ?? presetCrop(region, startImage);
+            const endCrop =
+              parseCrop(form.get("crop2")) ?? presetCrop(region, endImage);
+            const [startRect, endRect] = matchRectAspects(
+              cropToPixels(startCrop, startImage),
+              cropToPixels(endCrop, endImage),
+            );
+            const startCut = await extractCrop(startImage, startRect);
+            const endCut = await extractCrop(endImage, endRect);
+            startFrame = new File([new Uint8Array(startCut)], "start.jpg", {
+              type: "image/jpeg",
+            });
+            endFrame = new File([new Uint8Array(endCut)], "end.jpg", {
+              type: "image/jpeg",
+            });
+          } catch (error) {
+            if (error instanceof ImagePrepareError) {
+              send({ type: "error", message: error.message });
+              return;
+            }
+            throw error;
+          }
 
-        if (request.signal.aborted) return;
+          send({
+            type: "progress",
+            message: "Uploading both photos",
+            percent: 12,
+          });
+          const providerUrl = await deps.run({
+            start: startFrame,
+            end: endFrame,
+            region,
+            signal: request.signal,
+            onProgress: (update) => send({ type: "progress", ...update }),
+          });
 
-        send({ type: "progress", message: "Adding the AI mark", percent: 90 });
-        workDir = await mkdtemp(path.join(tmpdir(), "morph-job-"));
-        const rawPath = path.join(workDir, "provider.mp4");
-        await deps.download(providerUrl, rawPath);
-        slot = await deps.reserve();
-        await deps.watermark(rawPath, slot.partPath, request.signal);
-        await rm(rawPath, { force: true });
-        if (request.signal.aborted) {
-          await slot.abort();
-          return;
-        }
-        await slot.commit();
-        const id = slot.id;
-        slot = undefined;
-        send({
-          type: "complete",
-          videoUrl: `/api/videos/${id}`,
-          downloadUrl: `/api/videos/${id}?download=1`,
+          if (request.signal.aborted) return;
+
+          send({
+            type: "progress",
+            message: "Adding the AI mark",
+            percent: 90,
+          });
+          workDir = await mkdtemp(path.join(tmpdir(), "morph-job-"));
+          const rawPath = path.join(workDir, "provider.mp4");
+          await deps.download(providerUrl, rawPath);
+          slot = await deps.reserve();
+          await deps.watermark(rawPath, slot.partPath, request.signal);
+          await rm(rawPath, { force: true });
+          if (request.signal.aborted) {
+            await slot.abort();
+            return;
+          }
+          await slot.commit();
+          const id = slot.id;
+          slot = undefined;
+          send({
+            type: "complete",
+            videoUrl: `/api/videos/${id}`,
+            downloadUrl: `/api/videos/${id}?download=1`,
+          });
         });
       } catch (error) {
         if (request.signal.aborted) return;

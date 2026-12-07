@@ -4,10 +4,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { MorphError } from "@/lib/errors";
+import sharp from "sharp";
 import { handleTransform, type TransformDeps } from "./handler";
 
-function photo(name: string) {
-  return new File([new Uint8Array([1, 2, 3, 4])], name, { type: "image/jpeg" });
+let jpeg: Buffer | undefined;
+
+async function photo(name: string) {
+  jpeg ??= await sharp({
+    create: { width: 600, height: 900, channels: 3, background: "#888888" },
+  })
+    .jpeg()
+    .toBuffer();
+  return new File([new Uint8Array(jpeg)], name, { type: "image/jpeg" });
 }
 
 function request(fields: Record<string, File | string> = {}) {
@@ -42,7 +50,6 @@ function deps(overrides: Partial<TransformDeps> = {}): TransformDeps & {
       return state.aborted;
     },
     hasKey: () => true,
-    prepare: async (input) => input,
     async run({ onProgress }) {
       onProgress({
         message: "Transforming the subject. This usually takes a few minutes.",
@@ -89,7 +96,7 @@ describe("handleTransform", () => {
   it("stops before fal when FAL_KEY is missing", async () => {
     let ran = false;
     const response = await handleTransform(
-      request({ image1: photo("a.jpg"), image2: photo("b.jpg") }),
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "torso" }),
       deps({
         hasKey: () => false,
         async run() {
@@ -107,7 +114,7 @@ describe("handleTransform", () => {
   it("returns only the watermarked same-origin video", async () => {
     const fake = deps();
     const response = await handleTransform(
-      request({ image1: photo("a.jpg"), image2: photo("b.jpg") }),
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "torso" }),
       fake,
     );
     assert.equal(response.status, 200);
@@ -136,7 +143,7 @@ describe("handleTransform", () => {
       },
     });
     const response = await handleTransform(
-      request({ image1: photo("a.jpg"), image2: photo("b.jpg") }),
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "torso" }),
       fake,
     );
     const payload = await events(response);
@@ -156,7 +163,7 @@ describe("handleTransform", () => {
       },
     });
     const response = await handleTransform(
-      request({ image1: photo("a.jpg"), image2: photo("b.jpg") }),
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "torso" }),
       fake,
     );
     const payload = await events(response);

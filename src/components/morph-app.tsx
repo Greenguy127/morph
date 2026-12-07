@@ -8,6 +8,17 @@ import {
   reachServerMessage,
   waitForHealth,
 } from "@/lib/wake-server";
+import { CropPhoto } from "@/components/crop-photo";
+import {
+  REGIONS,
+  REGION_LABELS,
+  cropAspect,
+  presetCrop,
+  withAspect,
+  type NormCrop,
+  type Region,
+  type Size,
+} from "@/lib/regions";
 
 const PASSCODE_KEY = "morph-passcode";
 
@@ -40,64 +51,6 @@ function takeEvents(buffer: string, onEvent: (payload: SsePayload) => void) {
   return rest;
 }
 
-function PhotoBox({
-  label,
-  slot,
-  disabled,
-  onPick,
-}: {
-  label: "1" | "2";
-  slot: Slot | null;
-  disabled: boolean;
-  onPick: (file: File | undefined) => void;
-}) {
-  return (
-    <label
-      className={cn(
-        "relative block aspect-square min-w-0 flex-1 cursor-pointer border border-white bg-black",
-        "has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-white",
-        disabled && "pointer-events-none opacity-70",
-      )}
-    >
-      <input
-        type="file"
-        accept="image/*"
-        disabled={disabled}
-        aria-label={`Choose photo ${label}`}
-        className="sr-only"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.currentTarget.value = "";
-          onPick(file);
-        }}
-      />
-      {slot ? (
-        // Local photo previews are object URLs, which next/image does not load.
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={slot.previewUrl}
-          alt=""
-          className="absolute inset-0 h-full w-full object-cover"
-        />
-      ) : null}
-      <span
-        className={
-          slot
-            ? "absolute top-2 left-2 flex size-7 items-center justify-center border border-white bg-black text-sm"
-            : "absolute inset-0 flex flex-col items-center justify-center gap-2"
-        }
-      >
-        <span className={slot ? "leading-none" : "text-5xl leading-none"}>
-          {label}
-        </span>
-        {slot ? null : (
-          <span className="text-xs tracking-wide text-white/70">Tap</span>
-        )}
-      </span>
-    </label>
-  );
-}
-
 export function MorphApp() {
   const [passcode, setPasscode] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState("");
@@ -108,6 +61,11 @@ export function MorphApp() {
   const [error, setError] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [region, setRegion] = useState<Region | null>(null);
+  const [firstSize, setFirstSize] = useState<Size | null>(null);
+  const [secondSize, setSecondSize] = useState<Size | null>(null);
+  const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
+  const [secondCrop, setSecondCrop] = useState<NormCrop | null>(null);
   const latest = useRef({ first, second });
 
   useEffect(() => {
@@ -160,9 +118,37 @@ export function MorphApp() {
     setError(null);
     setVideoUrl(null);
     setDownloadUrl(null);
+    if (which === "first") {
+      setFirstSize(null);
+      setFirstCrop(null);
+    } else {
+      setSecondSize(null);
+      setSecondCrop(null);
+    }
   }
 
-  async function transform() {
+  /**
+   * First tap on a region button selects it and shows the crop boxes.
+   * Tapping the selected region again starts that region's clip.
+   */
+  function chooseRegion(next: Region) {
+    if (busy || !first || !second) return;
+    if (region !== next) {
+      setRegion(next);
+      if (firstSize) setFirstCrop(presetCrop(next, firstSize));
+      if (secondSize) {
+        const aspect = firstSize
+          ? cropAspect(presetCrop(next, firstSize), firstSize)
+          : undefined;
+        setSecondCrop(presetCrop(next, secondSize, aspect));
+      }
+      setError(null);
+      return;
+    }
+    void transform(next);
+  }
+
+  async function transform(chosen: Region) {
     if (!first || !second || busy) return;
     setBusy(true);
     setError(null);
@@ -174,6 +160,9 @@ export function MorphApp() {
       const body = new FormData();
       body.set("image1", first.file);
       body.set("image2", second.file);
+      body.set("region", chosen);
+      if (firstCrop) body.set("crop1", JSON.stringify(firstCrop));
+      if (secondCrop) body.set("crop2", JSON.stringify(secondCrop));
       return fetch("/api/transform", {
         method: "POST",
         body,
@@ -345,33 +334,89 @@ export function MorphApp() {
         Two photos. Ten seconds. The first becomes the second.
       </p>
 
-      <div className="mt-10 flex items-center">
-        <PhotoBox
+      <div className="mt-8 flex items-center">
+        <CropPhoto
           label="1"
           slot={first}
+          crop={region ? firstCrop : null}
+          imageSize={firstSize}
           disabled={busy}
           onPick={(file) => choose("first", file)}
+          onImageSize={(size) => {
+            setFirstSize(size);
+            if (region) {
+              setFirstCrop((current) => current ?? presetCrop(region, size));
+            }
+          }}
+          onCropChange={(crop) => {
+            setFirstCrop(crop);
+            if (firstSize && secondCrop && secondSize) {
+              setSecondCrop(withAspect(secondCrop, secondSize, cropAspect(crop, firstSize)));
+            }
+          }}
         />
-        <div className="h-0.5 w-10 shrink-0 bg-white" aria-hidden="true" />
-        <PhotoBox
+        <div className="h-0.5 w-6 shrink-0 bg-white" aria-hidden="true" />
+        <CropPhoto
           label="2"
           slot={second}
+          crop={region ? secondCrop : null}
+          imageSize={secondSize}
           disabled={busy}
           onPick={(file) => choose("second", file)}
+          onImageSize={(size) => {
+            setSecondSize(size);
+            if (region) {
+              setSecondCrop((current) => {
+                if (current) return current;
+                const aspect =
+                  firstCrop && firstSize ? cropAspect(firstCrop, firstSize) : undefined;
+                return presetCrop(region, size, aspect);
+              });
+            }
+          }}
+          onCropChange={(crop) => {
+            setSecondCrop(crop);
+            if (secondSize && firstCrop && firstSize) {
+              setFirstCrop(withAspect(firstCrop, firstSize, cropAspect(crop, secondSize)));
+            }
+          }}
         />
       </div>
 
-      <Button
-        type="button"
-        size="lg"
-        className="mt-8 h-12 w-full text-base"
-        disabled={!ready || busy}
-        onClick={() => {
-          void transform();
-        }}
-      >
-        {busy ? "Transforming" : "Transform"}
-      </Button>
+      <div className="mt-6 flex flex-col gap-3">
+        {REGIONS.map((item) => {
+          const selected = region === item;
+          return (
+            <Button
+              key={item}
+              type="button"
+              size="lg"
+              variant={selected ? "default" : "outline"}
+              aria-pressed={selected}
+              disabled={!ready || busy}
+              className={cn(
+                "h-12 w-full border-white text-base",
+                selected ? "bg-white text-black" : "bg-black text-white",
+              )}
+              onClick={() => chooseRegion(item)}
+            >
+              {busy && selected
+                ? "Transforming"
+                : selected
+                  ? `Start ${REGION_LABELS[item]}`
+                  : REGION_LABELS[item]}
+            </Button>
+          );
+        })}
+      </div>
+
+      {ready && !busy ? (
+        <p className="mt-3 text-center text-sm text-white/60">
+          {region
+            ? "Drag a box to move it, or drag a corner to resize. Both boxes keep the same shape. Tap the highlighted button again to start."
+            : "Choose an area to transform."}
+        </p>
+      ) : null}
 
       {!ready && !busy ? (
         <p className="mt-3 text-center text-sm text-white/60">

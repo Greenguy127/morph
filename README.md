@@ -43,7 +43,7 @@ If `FAL_KEY` is unset, Transform explains that and does not call fal.
 ## What a transform does
 
 1. You pick two photos. The file input is `accept="image/*"` with no `capture` attribute, so the phone can offer the photo library.
-2. The server fits each photo to Kling’s frame rules (at least 300px, aspect ratio between 0.40 and 2.50) and uploads both to fal storage.
+2. The browser sends the chosen region (`face`, `torso`, or `hips`) and the crop box for each photo. The server orients both photos, cuts out those boxes, trims them to one shared shape, scales them to Kling’s frame rules (short side at least 300px, long side at most 1920px), and uploads both to fal storage. Transforms run one at a time.
 3. It submits `fal-ai/kling-video/v3/pro/image-to-video` on the fal queue and polls until the job finishes or 12 minutes pass.
 4. It downloads the clip, burns in the AI mark, and serves that file from this app. The provider URL is not what the page plays or saves.
 
@@ -64,6 +64,14 @@ Parameters, checked against fal’s schema for `fal-ai/kling-video/v3/pro/image-
 This endpoint has an `enable_safety_checker` field that defaults to on. The app never sends it, and there is no control to turn safety filters off. If fal blocks a pair of photos, the page says the safety filter stopped it.
 
 On 2026-12-07 fal’s price estimate for a 10-second clip was about $1.12 on Kling 3.0 Pro with audio off ($0.112 per second), versus about $2.35 on Kling 4.0 at 1080p ($0.235 per second). Check the live price in your fal dashboard. A generation often takes a few minutes.
+
+## Region buttons
+
+The single Transform button is replaced by **Face & Head**, **Torso & Arms**, and **Hips & Legs**. Tapping one selects it and draws a crop box on each photo, starting from a preset band (top, middle, or bottom of the photo). Drag a box to move it and drag a corner to resize it; both boxes keep the same shape. Tapping the selected (highlighted) button again starts a 10-second clip that begins already zoomed in on that area and morphs it from photo 1 into photo 2.
+
+Cropping is done by the user with preset starting boxes, not by a detection model. fal’s catalog has no pose or body-keypoint endpoint, and the detection models it does list (Florence-2, Moondream, SAM 3) return object boxes rather than body joints, so they could not reliably split a person into head, torso, and hips, especially in back views. The adjustable boxes cost nothing extra and let the user fix the framing.
+
+Each region has its own short prompt that leads with the motion (facial features and head shape for Face & Head; torso and arms, or hips and legs, growing and reshaping for the others). The negative prompt is shared.
 
 ## Scripts
 

@@ -1,6 +1,5 @@
 import { connection } from "next/server";
 import { createFalGateway } from "@/lib/fal-gateway";
-import { prepareFrame } from "@/lib/images";
 import { runMorph } from "@/lib/morph";
 import { downloadProviderVideo } from "@/lib/provider-video";
 import { reserveVideo } from "@/lib/video-store";
@@ -23,7 +22,6 @@ export async function POST(request: Request) {
   }
   return handleTransform(request, {
     hasKey: () => Boolean(process.env.FAL_KEY?.trim()),
-    prepare: prepareFrame,
     run: (args) => runMorph({ ...args, gateway: createFalGateway() }),
     download: downloadProviderVideo,
     watermark: burnAiWatermarkFile,
