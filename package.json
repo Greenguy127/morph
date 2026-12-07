@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start --hostname 0.0.0.0 --port ${PORT:-47231}",
     "lint": "eslint",
-    "test": "node --import tsx --test src/lib/morph.test.ts src/lib/regions.test.ts src/lib/images.test.ts src/lib/provider-video.test.ts src/lib/watermark.test.ts src/lib/video-store.test.ts src/lib/wake-server.test.ts src/app/api/transform/handler.test.ts src/app/api/health/route.test.ts src/components/photo-input.test.ts public/sw.test.ts"
+    "test": "node --import tsx --test src/lib/errors.test.ts src/lib/morph.test.ts src/lib/regions.test.ts src/lib/images.test.ts src/lib/provider-video.test.ts src/lib/watermark.test.ts src/lib/video-store.test.ts src/lib/wake-server.test.ts src/app/api/transform/handler.test.ts src/app/api/health/route.test.ts src/components/photo-input.test.ts public/sw.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
