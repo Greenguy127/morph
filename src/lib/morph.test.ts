@@ -12,6 +12,7 @@ import {
   MORPH_NEGATIVE_PROMPT,
   REGION_PROMPTS,
   buildMorphInput,
+  buildTalkInput,
   runMorph,
   type FalGateway,
   type MorphInput,
@@ -144,7 +145,7 @@ describe("runMorph", () => {
     });
     assert.equal(url, "https://v3.fal.media/files/out.mp4");
     assert.equal(fake.submitted?.start_image_url.endsWith(".jpg"), true);
-    assert.equal(fake.submitted?.end_image_url.endsWith(".jpg"), true);
+    assert.equal(fake.submitted?.end_image_url?.endsWith(".jpg"), true);
     assert.equal(fake.submitted?.duration, "10");
     assert.equal(fake.submitted?.generate_audio, false);
     assert.equal("enable_safety_checker" in (fake.submitted ?? {}), false);
@@ -251,5 +252,62 @@ describe("video length", () => {
     for (const region of ["torso", "hips"] as const) {
       assert.doesNotMatch(promptForRegion(region, "5"), /ten seconds|10 seconds/);
     }
+  });
+});
+
+describe("talk only", () => {
+  it("builds a start-image-only request with audio and the spoken line", () => {
+    const input = buildTalkInput("https://cdn.example/a.jpg", "5", {
+      text: "Hello there!",
+      voice: "male",
+    });
+    assert.equal("end_image_url" in input, false);
+    assert.equal(input.generate_audio, true);
+    assert.equal(input.duration, "5");
+    assert.equal(input.start_image_url, "https://cdn.example/a.jpg");
+    assert.match(input.prompt, /talks naturally to the camera/);
+    assert.match(input.prompt, /no morphing/);
+    assert.match(input.prompt, /\[Character A: the person in the frame, male voice\]: "hello there!"/);
+    assert.match(input.negative_prompt, /morphing/);
+    assert.match(input.negative_prompt, /sunken cheeks/);
+    assert.match(input.negative_prompt, /melting features/);
+    assert.doesNotMatch(input.negative_prompt, /head turning/);
+    assert.equal("enable_safety_checker" in input, false);
+  });
+
+  it("uploads one photo in talk mode and sends no end image", async () => {
+    let uploads = 0;
+    const fake = gateway({
+      async upload(file: Blob) {
+        uploads += 1;
+        return `https://v3.fal.media/${file.size}.jpg`;
+      },
+    });
+    await runMorph({
+      mode: "talk",
+      region: "face",
+      start: new Blob(["a"]),
+      voice: { text: "Hi", voice: "auto" },
+      hasKey: () => true,
+      onProgress() {},
+      gateway: fake,
+    });
+    assert.equal(uploads, 1);
+    assert.equal("end_image_url" in (fake.submitted ?? {}), false);
+    assert.equal(fake.submitted?.generate_audio, true);
+  });
+
+  it("keeps the transform request unchanged with both frames", async () => {
+    const fake = gateway();
+    await runMorph({
+      region: "torso",
+      start: new Blob(["a"]),
+      end: new Blob(["bb"]),
+      hasKey: () => true,
+      onProgress() {},
+      gateway: fake,
+    });
+    assert.equal(typeof fake.submitted?.end_image_url, "string");
+    assert.equal(fake.submitted?.generate_audio, false);
   });
 });

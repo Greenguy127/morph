@@ -21,8 +21,11 @@ import {
 } from "@/lib/regions";
 import {
   DEFAULT_MORPH_DURATION,
+  DEFAULT_MORPH_MODE,
   isMorphDuration,
+  isMorphMode,
   type MorphDuration,
+  type MorphMode,
 } from "@/lib/morph";
 import {
   DEFAULT_VOICE,
@@ -38,9 +41,26 @@ const PASSCODE_KEY = "morph-passcode";
 const DURATION_KEY = "morph-duration";
 
 const VOICE_KEY = "morph-voice";
+const MODE_KEY = "morph-mode";
+const FRAMING_KEY = "morph-talk-framing";
+
+const MODE_OPTIONS: { value: MorphMode; label: string }[] = [
+  { value: "transform", label: "Transform" },
+  { value: "talk", label: "Talk only" },
+];
+
+type TalkFraming = "asis" | "face";
+const FRAMING_OPTIONS: { value: TalkFraming; label: string }[] = [
+  { value: "asis", label: "As is" },
+  { value: "face", label: "Face close-up" },
+];
 
 /** Kling 3.0 Pro on fal: $0.112/s without audio, $0.168/s with audio (read 2026-12-07). */
-const DURATION_OPTIONS: { value: MorphDuration; silent: string; voiced: string }[] = [
+const DURATION_OPTIONS: {
+  value: MorphDuration;
+  silent: string;
+  voiced: string;
+}[] = [
   { value: "5", silent: "about $0.56", voiced: "about $0.84" },
   { value: "10", silent: "about $1.12", voiced: "about $1.68" },
 ];
@@ -85,9 +105,13 @@ export function MorphApp() {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [region, setRegion] = useState<Region | null>(null);
-  const [duration, setDuration] = useState<MorphDuration>(DEFAULT_MORPH_DURATION);
+  const [duration, setDuration] = useState<MorphDuration>(
+    DEFAULT_MORPH_DURATION,
+  );
   const [voiceLine, setVoiceLine] = useState("");
   const [voice, setVoice] = useState<VoiceOption>(DEFAULT_VOICE);
+  const [mode, setMode] = useState<MorphMode>(DEFAULT_MORPH_MODE);
+  const [framing, setFraming] = useState<TalkFraming>("asis");
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -100,6 +124,11 @@ export function MorphApp() {
     if (isMorphDuration(savedDuration)) setDuration(savedDuration);
     const savedVoice = localStorage.getItem(VOICE_KEY);
     if (isVoiceOption(savedVoice)) setVoice(savedVoice);
+    const savedMode = localStorage.getItem(MODE_KEY);
+    if (isMorphMode(savedMode)) setMode(savedMode);
+    const savedFraming = localStorage.getItem(FRAMING_KEY);
+    if (savedFraming === "asis" || savedFraming === "face")
+      setFraming(savedFraming);
   }, []);
 
   useEffect(() => {
@@ -178,8 +207,11 @@ export function MorphApp() {
     void transform(next);
   }
 
-  async function transform(chosen: Region) {
-    if (!first || !second || busy) return;
+  /** Starts a clip: a region for Transform, or null for Talk only. */
+  async function transform(chosen: Region | null) {
+    const talkRun = chosen === null;
+    if (!first || busy) return;
+    if (!talkRun && !second) return;
     setBusy(true);
     setError(null);
     setVideoUrl(null);
@@ -189,16 +221,24 @@ export function MorphApp() {
     const post = () => {
       const body = new FormData();
       body.set("image1", first.file);
-      body.set("image2", second.file);
-      body.set("region", chosen);
       body.set("duration", duration);
       const line = normalizeVoiceLine(voiceLine);
       if (line) {
         body.set("voiceLine", line);
         body.set("voice", voice);
       }
-      if (firstCrop) body.set("crop1", JSON.stringify(firstCrop));
-      if (secondCrop) body.set("crop2", JSON.stringify(secondCrop));
+      if (talkRun) {
+        body.set("mode", "talk");
+        body.set("framing", framing);
+        if (framing === "face" && firstCrop)
+          body.set("crop1", JSON.stringify(firstCrop));
+      } else {
+        body.set("mode", "transform");
+        if (second) body.set("image2", second.file);
+        body.set("region", chosen);
+        if (firstCrop) body.set("crop1", JSON.stringify(firstCrop));
+        if (secondCrop) body.set("crop2", JSON.stringify(secondCrop));
+      }
       return fetch("/api/transform", {
         method: "POST",
         body,
@@ -218,11 +258,15 @@ export function MorphApp() {
       let response: Response | undefined;
       let retriesLeft = 2;
       while (!response) {
-        setProgress({ message: "Uploading both photos", percent: 8 });
+        setProgress({
+          message: talkRun ? "Uploading the photo" : "Uploading both photos",
+          percent: 8,
+        });
         try {
           response = await post();
         } catch (error) {
-          if (!isNoResponseNetworkError(error) || retriesLeft === 0) throw error;
+          if (!isNoResponseNetworkError(error) || retriesLeft === 0)
+            throw error;
           retriesLeft -= 1;
           setProgress({ message: "Waking up the server…", percent: 4 });
           const ready = await waitForHealth();
@@ -252,7 +296,8 @@ export function MorphApp() {
       }
 
       const reader = response.body?.getReader();
-      if (!reader) throw new Error("The transformation failed. Try again in a moment.");
+      if (!reader)
+        throw new Error("The transformation failed. Try again in a moment.");
 
       const decoder = new TextDecoder();
       let buffer = "";
@@ -306,11 +351,38 @@ export function MorphApp() {
     }
   }
 
-  const ready = Boolean(first && second);
+  const talkMode = mode === "talk";
+  const ready = talkMode ? Boolean(first) : Boolean(first && second);
+  // Talk only with Face close-up shows a crop box on photo 1.
+  const showFirstCrop = talkMode ? framing === "face" : Boolean(region);
   const voiceLineCount = voiceLineLength(normalizeVoiceLine(voiceLine));
   const voiceLineMax = VOICE_LINE_LIMITS[duration];
   const voiceLineTooLong = voiceLineCount > voiceLineMax;
   const hasVoiceLine = voiceLineCount > 0;
+  const canTalk = Boolean(first) && hasVoiceLine && !voiceLineTooLong && !busy;
+
+  function chooseMode(next: MorphMode) {
+    if (busy || next === mode) return;
+    setMode(next);
+    localStorage.setItem(MODE_KEY, next);
+    setError(null);
+    if (next === "talk") {
+      setRegion(null);
+      if (firstSize)
+        setFirstCrop(framing === "face" ? presetCrop("face", firstSize) : null);
+    } else {
+      setFirstCrop(null);
+      setSecondCrop(null);
+    }
+  }
+
+  function chooseFraming(next: TalkFraming) {
+    if (busy) return;
+    setFraming(next);
+    localStorage.setItem(FRAMING_KEY, next);
+    if (next === "face" && firstSize)
+      setFirstCrop(presetCrop("face", firstSize));
+  }
 
   const shell =
     "mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-[max(1.75rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]";
@@ -327,7 +399,9 @@ export function MorphApp() {
     return (
       <main className={shell}>
         <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
-        <p className="mt-2 text-sm text-white/70">Enter the access code to continue.</p>
+        <p className="mt-2 text-sm text-white/70">
+          Enter the access code to continue.
+        </p>
         <form
           className="mt-8"
           onSubmit={(event) => {
@@ -354,7 +428,11 @@ export function MorphApp() {
             aria-label="Access code"
             className="h-12 w-full border border-white bg-black px-3 text-base text-white outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           />
-          <Button type="submit" size="lg" className="mt-8 h-12 w-full text-base">
+          <Button
+            type="submit"
+            size="lg"
+            className="mt-8 h-12 w-full text-base"
+          >
             Continue
           </Button>
         </form>
@@ -371,57 +449,140 @@ export function MorphApp() {
     <main className={shell}>
       <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
       <p className="mt-2 text-sm text-white/70">
-        Two photos. The first becomes the second.
+        {talkMode
+          ? "One photo. The person speaks your line."
+          : "Two photos. The first becomes the second."}
       </p>
 
-      <div className="mt-8 flex items-center">
+      <div
+        role="radiogroup"
+        aria-label="Mode"
+        className="mt-6 grid grid-cols-2 border border-white"
+      >
+        {MODE_OPTIONS.map((option, index) => {
+          const selected = mode === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={busy}
+              onClick={() => chooseMode(option.value)}
+              className={cn(
+                "h-12 text-base disabled:opacity-60",
+                index === 1 && "border-l border-white",
+                selected ? "bg-white text-black" : "bg-black text-white",
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        className={cn("mt-6 flex items-center", talkMode && "mx-auto w-2/3")}
+      >
         <CropPhoto
           label="1"
           slot={first}
-          crop={region ? firstCrop : null}
+          crop={showFirstCrop ? firstCrop : null}
           imageSize={firstSize}
           disabled={busy}
           onPick={(file) => choose("first", file)}
           onImageSize={(size) => {
             setFirstSize(size);
-            if (region) {
+            if (talkMode) {
+              if (framing === "face") {
+                setFirstCrop((current) => current ?? presetCrop("face", size));
+              }
+            } else if (region) {
               setFirstCrop((current) => current ?? presetCrop(region, size));
             }
           }}
           onCropChange={(crop) => {
             setFirstCrop(crop);
-            if (firstSize && secondCrop && secondSize) {
-              setSecondCrop(withAspect(secondCrop, secondSize, cropAspect(crop, firstSize)));
+            if (!talkMode && firstSize && secondCrop && secondSize) {
+              setSecondCrop(
+                withAspect(secondCrop, secondSize, cropAspect(crop, firstSize)),
+              );
             }
           }}
         />
-        <div className="h-0.5 w-6 shrink-0 bg-white" aria-hidden="true" />
-        <CropPhoto
-          label="2"
-          slot={second}
-          crop={region ? secondCrop : null}
-          imageSize={secondSize}
-          disabled={busy}
-          onPick={(file) => choose("second", file)}
-          onImageSize={(size) => {
-            setSecondSize(size);
-            if (region) {
-              setSecondCrop((current) => {
-                if (current) return current;
-                const aspect =
-                  firstCrop && firstSize ? cropAspect(firstCrop, firstSize) : undefined;
-                return presetCrop(region, size, aspect);
-              });
-            }
-          }}
-          onCropChange={(crop) => {
-            setSecondCrop(crop);
-            if (secondSize && firstCrop && firstSize) {
-              setFirstCrop(withAspect(firstCrop, firstSize, cropAspect(crop, secondSize)));
-            }
-          }}
-        />
+        {talkMode ? null : (
+          <>
+            <div className="h-0.5 w-6 shrink-0 bg-white" aria-hidden="true" />
+            <CropPhoto
+              label="2"
+              slot={second}
+              crop={region ? secondCrop : null}
+              imageSize={secondSize}
+              disabled={busy}
+              onPick={(file) => choose("second", file)}
+              onImageSize={(size) => {
+                setSecondSize(size);
+                if (region) {
+                  setSecondCrop((current) => {
+                    if (current) return current;
+                    const aspect =
+                      firstCrop && firstSize
+                        ? cropAspect(firstCrop, firstSize)
+                        : undefined;
+                    return presetCrop(region, size, aspect);
+                  });
+                }
+              }}
+              onCropChange={(crop) => {
+                setSecondCrop(crop);
+                if (secondSize && firstCrop && firstSize) {
+                  setFirstCrop(
+                    withAspect(
+                      firstCrop,
+                      firstSize,
+                      cropAspect(crop, secondSize),
+                    ),
+                  );
+                }
+              }}
+            />
+          </>
+        )}
       </div>
+
+      {talkMode ? (
+        <div className="mt-6">
+          <p id="framing-label" className="mb-2 text-sm text-white/70">
+            Framing
+          </p>
+          <div
+            role="radiogroup"
+            aria-labelledby="framing-label"
+            className="grid grid-cols-2 border border-white"
+          >
+            {FRAMING_OPTIONS.map((option, index) => {
+              const selected = framing === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={busy}
+                  onClick={() => chooseFraming(option.value)}
+                  className={cn(
+                    "h-11 text-sm disabled:opacity-60",
+                    index === 1 && "border-l border-white",
+                    selected ? "bg-white text-black" : "bg-black text-white",
+                  )}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       <div className="mt-6">
         <p id="duration-label" className="mb-2 text-sm text-white/70">
@@ -452,8 +613,13 @@ export function MorphApp() {
                 )}
               >
                 <span>{option.value} seconds</span>
-                <span className={cn("text-xs", selected ? "text-black/60" : "text-white/60")}>
-                  {hasVoiceLine ? option.voiced : option.silent}
+                <span
+                  className={cn(
+                    "text-xs",
+                    selected ? "text-black/60" : "text-white/60",
+                  )}
+                >
+                  {hasVoiceLine || talkMode ? option.voiced : option.silent}
                 </span>
               </button>
             );
@@ -461,14 +627,19 @@ export function MorphApp() {
         </div>
       </div>
 
-
       <div className="mt-6">
         <div className="mb-2 flex items-baseline justify-between">
           <label htmlFor="voice-line" className="text-sm text-white/70">
-            Voice line <span className="text-white/50">(optional)</span>
+            Voice line{" "}
+            <span className="text-white/50">
+              {talkMode ? "(required)" : "(optional)"}
+            </span>
           </label>
           <span
-            className={cn("text-xs tabular-nums", voiceLineTooLong ? "text-red-300" : "text-white/50")}
+            className={cn(
+              "text-xs tabular-nums",
+              voiceLineTooLong ? "text-red-300" : "text-white/50",
+            )}
             aria-live="polite"
           >
             {voiceLineCount}/{voiceLineMax}
@@ -489,9 +660,11 @@ export function MorphApp() {
             ? `Too long for a ${duration} second video. Shorten it to ${voiceLineMax} characters.`
             : hasVoiceLine
               ? `The character speaks this line with matching lip movement. Voice adds cost: about $0.84 for 5 seconds, $1.68 for 10 seconds.`
-              : "Leave empty for a silent clip."}
+              : talkMode
+                ? "Type what the person should say."
+                : "Leave empty for a silent clip."}
         </p>
-        {hasVoiceLine ? (
+        {hasVoiceLine || talkMode ? (
           <div className="mt-3">
             <p id="voice-label" className="mb-2 text-sm text-white/70">
               Voice
@@ -529,46 +702,73 @@ export function MorphApp() {
         ) : null}
       </div>
 
-      <div className="mt-6 flex flex-col gap-3">
-        {REGIONS.map((item) => {
-          const selected = region === item;
-          return (
-            <Button
-              key={item}
-              type="button"
-              size="lg"
-              variant={selected ? "default" : "outline"}
-              aria-pressed={selected}
-              disabled={!ready || busy || voiceLineTooLong}
-              className={cn(
-                "h-12 w-full border-white text-base",
-                selected ? "bg-white text-black" : "bg-black text-white",
-              )}
-              onClick={() => chooseRegion(item)}
-            >
-              {busy && selected
-                ? "Transforming"
-                : selected
-                  ? `Start ${REGION_LABELS[item]}`
-                  : REGION_LABELS[item]}
-            </Button>
-          );
-        })}
-      </div>
+      {talkMode ? (
+        <>
+          <Button
+            type="button"
+            size="lg"
+            disabled={!canTalk}
+            className="mt-6 h-12 w-full border-white bg-white text-base text-black"
+            onClick={() => void transform(null)}
+          >
+            {busy ? "Talking" : "Start talking"}
+          </Button>
+          {!busy ? (
+            <p className="mt-3 text-center text-sm text-white/60">
+              {!first
+                ? "Add a photo to box 1."
+                : !hasVoiceLine
+                  ? "Type a voice line to start."
+                  : framing === "face"
+                    ? "Drag the box to frame the face, or drag a corner to resize."
+                    : "The whole photo is used."}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <div className="mt-6 flex flex-col gap-3">
+            {REGIONS.map((item) => {
+              const selected = region === item;
+              return (
+                <Button
+                  key={item}
+                  type="button"
+                  size="lg"
+                  variant={selected ? "default" : "outline"}
+                  aria-pressed={selected}
+                  disabled={!ready || busy || voiceLineTooLong}
+                  className={cn(
+                    "h-12 w-full border-white text-base",
+                    selected ? "bg-white text-black" : "bg-black text-white",
+                  )}
+                  onClick={() => chooseRegion(item)}
+                >
+                  {busy && selected
+                    ? "Transforming"
+                    : selected
+                      ? `Start ${REGION_LABELS[item]}`
+                      : REGION_LABELS[item]}
+                </Button>
+              );
+            })}
+          </div>
 
-      {ready && !busy ? (
-        <p className="mt-3 text-center text-sm text-white/60">
-          {region
-            ? "Drag a box to move it, or drag a corner to resize. Both boxes keep the same shape. Tap the highlighted button again to start."
-            : "Choose an area to transform."}
-        </p>
-      ) : null}
+          {ready && !busy ? (
+            <p className="mt-3 text-center text-sm text-white/60">
+              {region
+                ? "Drag a box to move it, or drag a corner to resize. Both boxes keep the same shape. Tap the highlighted button again to start."
+                : "Choose an area to transform."}
+            </p>
+          ) : null}
 
-      {!ready && !busy ? (
-        <p className="mt-3 text-center text-sm text-white/60">
-          Add a photo to both boxes.
-        </p>
-      ) : null}
+          {!ready && !busy ? (
+            <p className="mt-3 text-center text-sm text-white/60">
+              Add a photo to both boxes.
+            </p>
+          ) : null}
+        </>
+      )}
 
       {progress ? (
         <div className="mt-5" aria-live="polite">
@@ -576,7 +776,9 @@ export function MorphApp() {
           <div className="mt-3 h-1 w-full bg-white/20" aria-hidden="true">
             <div
               className="h-full bg-white transition-[width] duration-500"
-              style={{ width: `${Math.max(0, Math.min(100, progress.percent))}%` }}
+              style={{
+                width: `${Math.max(0, Math.min(100, progress.percent))}%`,
+              }}
             />
           </div>
         </div>

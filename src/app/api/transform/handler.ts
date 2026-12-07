@@ -7,10 +7,14 @@ import {
   extractCrop,
   matchRectAspects,
   orientImage,
+  prepareFrame,
 } from "@/lib/images";
 import {
   DEFAULT_MORPH_DURATION,
+  DEFAULT_MORPH_MODE,
   isMorphDuration,
+  isMorphMode,
+  type MorphMode,
   type MorphDuration,
   type MorphVoice,
   type ProgressUpdate,
@@ -22,7 +26,10 @@ import {
   voiceLineLength,
   voiceLineLimit,
 } from "@/lib/voice-line";
-import { VOICE_LINE_BLOCKED_MESSAGE, checkVoiceLine } from "@/lib/voice-moderation";
+import {
+  VOICE_LINE_BLOCKED_MESSAGE,
+  checkVoiceLine,
+} from "@/lib/voice-moderation";
 import { isRegion, parseCrop, presetCrop, type Region } from "@/lib/regions";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -31,7 +38,9 @@ export type TransformDeps = {
   hasKey: () => boolean;
   run: (args: {
     start: Blob;
-    end: Blob;
+    /** Omitted in Talk only mode. */
+    end?: Blob;
+    mode: MorphMode;
     region: Region;
     duration: MorphDuration;
     voice: MorphVoice;
@@ -102,9 +111,28 @@ export async function handleTransform(
     return jsonError(400, "Could not read those photos. Try again.");
   }
 
+  const modeValue = form.get("mode");
+  if (modeValue !== null && !isMorphMode(modeValue)) {
+    return jsonError(400, "Choose Transform or Talk only.");
+  }
+  const mode: MorphMode = modeValue === null ? DEFAULT_MORPH_MODE : modeValue;
+  const talk = mode === "talk";
+
   const image1 = form.get("image1");
   const image2 = form.get("image2");
-  const problem = checkFile(image1, "1") ?? checkFile(image2, "2");
+  let problem: string | null;
+  if (talk) {
+    problem = checkFile(image1, "1");
+    if (
+      !problem &&
+      image2 !== null &&
+      !(typeof image2 === "string" && image2 === "")
+    ) {
+      problem = "Talk only uses one photo. Remove the second photo.";
+    }
+  } else {
+    problem = checkFile(image1, "1") ?? checkFile(image2, "2");
+  }
   if (problem) return jsonError(400, problem);
   if (!deps.hasKey()) {
     return jsonError(
@@ -114,10 +142,20 @@ export async function handleTransform(
   }
 
   const regionValue = form.get("region");
-  if (!isRegion(regionValue)) {
+  if (!talk && !isRegion(regionValue)) {
     return jsonError(400, "Choose Face & Head, Torso & Arms, or Hips & Legs.");
   }
-  const region: Region = regionValue;
+  const region: Region = isRegion(regionValue) ? regionValue : "face";
+
+  const framingValue = form.get("framing");
+  if (
+    framingValue !== null &&
+    framingValue !== "asis" &&
+    framingValue !== "face"
+  ) {
+    return jsonError(400, "Choose As is or Face close-up for the framing.");
+  }
+  const framing: "asis" | "face" = framingValue === "face" ? "face" : "asis";
 
   const durationValue = form.get("duration");
   if (durationValue !== null && !isMorphDuration(durationValue)) {
@@ -133,9 +171,15 @@ export async function handleTransform(
   const voiceText = normalizeVoiceLine(voiceLineValue ?? "");
   const voiceValue = form.get("voice");
   if (voiceValue !== null && !isVoiceOption(voiceValue)) {
-    return jsonError(400, "Choose Auto, Female, Male, Deep, or Soft for the voice.");
+    return jsonError(
+      400,
+      "Choose Auto, Female, Male, Deep, or Soft for the voice.",
+    );
   }
   let voice: MorphVoice = null;
+  if (talk && !voiceText) {
+    return jsonError(400, "Add a voice line for Talk only.");
+  }
   if (voiceText) {
     const limit = voiceLineLimit(duration);
     if (voiceLineLength(voiceText) > limit) {
@@ -175,35 +219,61 @@ export async function handleTransform(
         await enqueueJob(async () => {
           send({
             type: "progress",
-            message: "Cropping both photos to the chosen area",
+            message: talk
+              ? "Preparing the photo"
+              : "Cropping both photos to the chosen area",
             percent: 10,
           });
           let startFrame: File;
-          let endFrame: File;
+          let endFrame: File | undefined;
           try {
-            // Decode each photo once, one after the other, to keep memory low.
-            const startImage = await orientImage(
-              Buffer.from(await (image1 as File).arrayBuffer()),
-            );
-            const endImage = await orientImage(
-              Buffer.from(await (image2 as File).arrayBuffer()),
-            );
-            const startCrop =
-              parseCrop(form.get("crop1")) ?? presetCrop(region, startImage);
-            const endCrop =
-              parseCrop(form.get("crop2")) ?? presetCrop(region, endImage);
-            const [startRect, endRect] = matchRectAspects(
-              cropToPixels(startCrop, startImage),
-              cropToPixels(endCrop, endImage),
-            );
-            const startCut = await extractCrop(startImage, startRect);
-            const endCut = await extractCrop(endImage, endRect);
-            startFrame = new File([new Uint8Array(startCut)], "start.jpg", {
-              type: "image/jpeg",
-            });
-            endFrame = new File([new Uint8Array(endCut)], "end.jpg", {
-              type: "image/jpeg",
-            });
+            if (talk && framing === "asis") {
+              // Whole photo, only resized or padded to Kling's size limits.
+              const whole = await prepareFrame(
+                Buffer.from(await (image1 as File).arrayBuffer()),
+              );
+              startFrame = new File([new Uint8Array(whole)], "start.jpg", {
+                type: "image/jpeg",
+              });
+            } else if (talk) {
+              // Face close-up: the user's box, or the Face & Head preset.
+              const startImage = await orientImage(
+                Buffer.from(await (image1 as File).arrayBuffer()),
+              );
+              const startCrop =
+                parseCrop(form.get("crop1")) ?? presetCrop("face", startImage);
+              const startCut = await extractCrop(
+                startImage,
+                cropToPixels(startCrop, startImage),
+              );
+              startFrame = new File([new Uint8Array(startCut)], "start.jpg", {
+                type: "image/jpeg",
+              });
+            } else {
+              // Decode each photo once, one after the other, to keep memory low.
+              const startImage = await orientImage(
+                Buffer.from(await (image1 as File).arrayBuffer()),
+              );
+              const endImage = await orientImage(
+                Buffer.from(await (image2 as File).arrayBuffer()),
+              );
+              const startCrop =
+                parseCrop(form.get("crop1")) ?? presetCrop(region, startImage);
+              const endCrop =
+                parseCrop(form.get("crop2")) ?? presetCrop(region, endImage);
+              const [startRect, endRect] = matchRectAspects(
+                cropToPixels(startCrop, startImage),
+                cropToPixels(endCrop, endImage),
+              );
+              const startCut = await extractCrop(startImage, startRect);
+              const endCut = await extractCrop(endImage, endRect);
+              startFrame = new File([new Uint8Array(startCut)], "start.jpg", {
+                type: "image/jpeg",
+              });
+              endFrame = new File([new Uint8Array(endCut)], "end.jpg", {
+                type: "image/jpeg",
+              });
+            }
           } catch (error) {
             if (error instanceof ImagePrepareError) {
               send({ type: "error", message: error.message });
@@ -214,12 +284,13 @@ export async function handleTransform(
 
           send({
             type: "progress",
-            message: "Uploading both photos",
+            message: talk ? "Uploading the photo" : "Uploading both photos",
             percent: 12,
           });
           const providerUrl = await deps.run({
             start: startFrame,
             end: endFrame,
+            mode,
             region,
             duration,
             voice,

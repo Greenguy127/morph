@@ -25,10 +25,16 @@ export type MorphDuration = (typeof MORPH_DURATIONS)[number];
 export const DEFAULT_MORPH_DURATION: MorphDuration = "10";
 
 export function isMorphDuration(value: unknown): value is MorphDuration {
-  return typeof value === "string" && (MORPH_DURATIONS as readonly string[]).includes(value);
+  return (
+    typeof value === "string" &&
+    (MORPH_DURATIONS as readonly string[]).includes(value)
+  );
 }
 
-const DURATION_WORDS: Record<MorphDuration, string> = { "5": "five", "10": "ten" };
+const DURATION_WORDS: Record<MorphDuration, string> = {
+  "5": "five",
+  "10": "ten",
+};
 
 /** Modestly above the 0.5 default so the model follows the morph prompt more closely. */
 export const MORPH_CFG_SCALE = 0.7;
@@ -82,16 +88,48 @@ export type MorphInput = {
   negative_prompt: string;
   cfg_scale: number;
   start_image_url: string;
-  end_image_url: string;
+  /** Omitted in Talk only mode, which uses the start image alone. */
+  end_image_url?: string;
   duration: MorphDuration;
   generate_audio: boolean;
 };
+
+export const MORPH_MODES = ["transform", "talk"] as const;
+export type MorphMode = (typeof MORPH_MODES)[number];
+export const DEFAULT_MORPH_MODE: MorphMode = "transform";
+
+export function isMorphMode(value: unknown): value is MorphMode {
+  return (
+    typeof value === "string" &&
+    (MORPH_MODES as readonly string[]).includes(value)
+  );
+}
+
+/** Talk only: the person speaks to the camera and stays the same person. */
+export const TALK_PROMPT = [
+  "The person in the photo talks naturally to the camera, speaking clearly, with subtle, natural head and facial movement, natural blinking, and small relaxed expressions.",
+  "They stay the same person and look exactly the same throughout the clip, with no morphing, no transformation, and no change to their face, body, or identity.",
+  "The framing and camera stay steady.",
+].join(" ");
+
+/** Avoids cuts, morphing, and the face problems, but allows subtle head movement. */
+export const TALK_NEGATIVE_PROMPT = [
+  "cuts, jump cuts, scene change, scene transition, fade, dissolve, crossfade, wipe, flash",
+  "multi-shot, camera movement, zoom",
+  "morph, morphing, transformation, reshaping, growing, shrinking, changing identity, face swap, different person",
+  "sunken cheeks, hollow face, caved-in face, gaunt, skeletal",
+  "collapsing features, melting features, distorted anatomy, deformed face",
+  "blur, distort, low quality",
+].join(", ");
 
 /** The voice line for this clip, or null for a silent clip. */
 export type MorphVoice = VoiceLine | null;
 
 /** The region prompt, with any mention of the clip length matching the chosen duration. */
-export function promptForRegion(region: Region, duration: MorphDuration): string {
+export function promptForRegion(
+  region: Region,
+  duration: MorphDuration,
+): string {
   return REGION_PROMPTS[region].replace(
     /across the full (five|ten) seconds/g,
     `across the full ${DURATION_WORDS[duration]} seconds`,
@@ -108,12 +146,28 @@ export function buildMorphInput(
   const basePrompt = promptForRegion(region, duration);
   return {
     prompt: voice ? `${basePrompt} ${voicePromptSuffix(voice)}` : basePrompt,
-    negative_prompt: region === "face" ? FACE_NEGATIVE_PROMPT : MORPH_NEGATIVE_PROMPT,
+    negative_prompt:
+      region === "face" ? FACE_NEGATIVE_PROMPT : MORPH_NEGATIVE_PROMPT,
     cfg_scale: region === "face" ? FACE_CFG_SCALE : MORPH_CFG_SCALE,
     start_image_url: startUrl,
     end_image_url: endUrl,
     duration,
     generate_audio: Boolean(voice),
+  };
+}
+
+export function buildTalkInput(
+  startUrl: string,
+  duration: MorphDuration = DEFAULT_MORPH_DURATION,
+  voice: VoiceLine,
+): MorphInput {
+  return {
+    prompt: `${TALK_PROMPT} ${voicePromptSuffix(voice)}`,
+    negative_prompt: TALK_NEGATIVE_PROMPT,
+    cfg_scale: FACE_CFG_SCALE,
+    start_image_url: startUrl,
+    duration,
+    generate_audio: true,
   };
 }
 
@@ -154,8 +208,10 @@ async function cancelQuietly(gateway: FalGateway, requestId: string) {
 
 export async function runMorph(options: {
   start: Blob;
-  end: Blob;
+  /** The closing photo. Omitted in Talk only mode. */
+  end?: Blob;
   gateway: FalGateway;
+  mode?: MorphMode;
   region: Region;
   duration?: MorphDuration;
   voice?: MorphVoice;
@@ -180,30 +236,50 @@ export async function runMorph(options: {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
 
-  options.onProgress({ message: "Uploading both photos", percent: 18 });
-  const [startUrl, endUrl] = await Promise.all([
-    options.gateway.upload(options.start),
-    options.gateway.upload(options.end),
-  ]);
+  const talk = options.mode === "talk";
+  options.onProgress({
+    message: talk ? "Uploading the photo" : "Uploading both photos",
+    percent: 18,
+  });
+  const startUrl = await options.gateway.upload(options.start);
+  const endUrl =
+    !talk && options.end ? await options.gateway.upload(options.end) : null;
 
   if (options.signal?.aborted) {
     throw new MorphError("aborted", "The transformation was cancelled.");
   }
 
-  options.onProgress({ message: "Starting the transformation", percent: 32 });
-  const { requestId } = await options.gateway.submit(
-    buildMorphInput(
+  options.onProgress({
+    message: talk ? "Starting the talking clip" : "Starting the transformation",
+    percent: 32,
+  });
+  const duration = options.duration ?? DEFAULT_MORPH_DURATION;
+  let input: MorphInput;
+  if (talk) {
+    if (!options.voice) {
+      throw new MorphError("provider", "Add a voice line for Talk only.");
+    }
+    input = buildTalkInput(startUrl, duration, options.voice);
+  } else {
+    if (!endUrl) {
+      throw new MorphError("provider", "Choose a photo for box 2.");
+    }
+    input = buildMorphInput(
       startUrl,
       endUrl,
       options.region,
-      options.duration ?? DEFAULT_MORPH_DURATION,
+      duration,
       options.voice ?? null,
-    ),
-  );
+    );
+  }
+  const { requestId } = await options.gateway.submit(input);
 
   const started = now();
 
-  const stop = async (kind: MorphErrorKind, message: string): Promise<never> => {
+  const stop = async (
+    kind: MorphErrorKind,
+    message: string,
+  ): Promise<never> => {
     await cancelQuietly(options.gateway, requestId);
     throw new MorphError(kind, message);
   };
@@ -243,7 +319,9 @@ export async function runMorph(options: {
       });
     } else {
       options.onProgress({
-        message: "Transforming the subject. This usually takes a few minutes.",
+        message: talk
+          ? "Bringing the person to life. This usually takes a few minutes."
+          : "Transforming the subject. This usually takes a few minutes.",
         percent: 72,
       });
     }

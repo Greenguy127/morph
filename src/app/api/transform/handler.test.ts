@@ -278,3 +278,117 @@ describe("handleTransform", () => {
     assert.match(((await response.json()) as { error: string }).error, /Auto, Female, Male, Deep, or Soft/);
   });
 });
+
+describe("talk only mode", () => {
+  it("runs with one photo and a voice line, and sends no end frame", async () => {
+    const seen: { end: unknown; mode: string; voice: unknown }[] = [];
+    const fake = deps({
+      async run({ end, mode, voice }) {
+        seen.push({ end, mode, voice });
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const response = await handleTransform(
+      request({
+        image1: await photo("a.jpg"),
+        mode: "talk",
+        voiceLine: "Hello from me",
+        voice: "female",
+        duration: "5",
+      }),
+      fake,
+    );
+    assert.equal(response.status, 200);
+    const payload = await events(response);
+    assert.ok(payload.some((item) => item.type === "complete"));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].end, undefined);
+    assert.equal(seen[0].mode, "talk");
+    assert.deepEqual(seen[0].voice, { text: "Hello from me", voice: "female" });
+    assert.equal(fake.watermarked.length, 1);
+  });
+
+  it("accepts the face close-up framing with a crop", async () => {
+    let runs = 0;
+    const fake = deps({
+      async run() {
+        runs += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const response = await handleTransform(
+      request({
+        image1: await photo("a.jpg"),
+        mode: "talk",
+        framing: "face",
+        crop1: JSON.stringify({ x: 0.1, y: 0, w: 0.8, h: 0.3 }),
+        voiceLine: "Hi",
+      }),
+      fake,
+    );
+    assert.equal(response.status, 200);
+    await events(response);
+    assert.equal(runs, 1);
+  });
+
+  it("requires a voice line in talk mode before any paid call", async () => {
+    let runs = 0;
+    const fake = deps({
+      async run() {
+        runs += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const response = await handleTransform(
+      request({ image1: await photo("a.jpg"), mode: "talk", voiceLine: "  " }),
+      fake,
+    );
+    assert.equal(response.status, 400);
+    assert.match(((await response.json()) as { error: string }).error, /Add a voice line/);
+    assert.equal(runs, 0);
+  });
+
+  it("rejects a second photo in talk mode", async () => {
+    const response = await handleTransform(
+      request({
+        image1: await photo("a.jpg"),
+        image2: await photo("b.jpg"),
+        mode: "talk",
+        voiceLine: "Hi",
+      }),
+      deps(),
+    );
+    assert.equal(response.status, 400);
+    assert.match(((await response.json()) as { error: string }).error, /one photo/);
+  });
+
+  it("moderates the voice line in talk mode before any paid call", async () => {
+    let runs = 0;
+    const fake = deps({
+      async run() {
+        runs += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const response = await handleTransform(
+      request({ image1: await photo("a.jpg"), mode: "talk", voiceLine: "I will kill you" }),
+      fake,
+    );
+    assert.equal(response.status, 400);
+    assert.match(((await response.json()) as { error: string }).error, /Voice lines can't include/);
+    assert.equal(runs, 0);
+  });
+
+  it("rejects an unknown mode or framing", async () => {
+    const badMode = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", mode: "dance" }),
+      deps(),
+    );
+    assert.equal(badMode.status, 400);
+    const badFraming = await handleTransform(
+      request({ image1: await photo("a.jpg"), mode: "talk", voiceLine: "Hi", framing: "zoom" }),
+      deps(),
+    );
+    assert.equal(badFraming.status, 400);
+  });
+});
