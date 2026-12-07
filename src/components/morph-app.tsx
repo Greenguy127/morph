@@ -24,13 +24,25 @@ import {
   isMorphDuration,
   type MorphDuration,
 } from "@/lib/morph";
+import {
+  DEFAULT_VOICE,
+  VOICE_LINE_LIMITS,
+  VOICE_OPTIONS,
+  isVoiceOption,
+  normalizeVoiceLine,
+  voiceLineLength,
+  type VoiceOption,
+} from "@/lib/voice-line";
 
 const PASSCODE_KEY = "morph-passcode";
 const DURATION_KEY = "morph-duration";
 
-const DURATION_OPTIONS: { value: MorphDuration; cost: string }[] = [
-  { value: "5", cost: "about $0.56" },
-  { value: "10", cost: "about $1.12" },
+const VOICE_KEY = "morph-voice";
+
+/** Kling 3.0 Pro on fal: $0.112/s without audio, $0.168/s with audio (read 2026-12-07). */
+const DURATION_OPTIONS: { value: MorphDuration; silent: string; voiced: string }[] = [
+  { value: "5", silent: "about $0.56", voiced: "about $0.84" },
+  { value: "10", silent: "about $1.12", voiced: "about $1.68" },
 ];
 
 type Slot = {
@@ -74,6 +86,8 @@ export function MorphApp() {
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [region, setRegion] = useState<Region | null>(null);
   const [duration, setDuration] = useState<MorphDuration>(DEFAULT_MORPH_DURATION);
+  const [voiceLine, setVoiceLine] = useState("");
+  const [voice, setVoice] = useState<VoiceOption>(DEFAULT_VOICE);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -84,6 +98,8 @@ export function MorphApp() {
     setPasscode(localStorage.getItem(PASSCODE_KEY) ?? "");
     const savedDuration = localStorage.getItem(DURATION_KEY);
     if (isMorphDuration(savedDuration)) setDuration(savedDuration);
+    const savedVoice = localStorage.getItem(VOICE_KEY);
+    if (isVoiceOption(savedVoice)) setVoice(savedVoice);
   }, []);
 
   useEffect(() => {
@@ -176,6 +192,11 @@ export function MorphApp() {
       body.set("image2", second.file);
       body.set("region", chosen);
       body.set("duration", duration);
+      const line = normalizeVoiceLine(voiceLine);
+      if (line) {
+        body.set("voiceLine", line);
+        body.set("voice", voice);
+      }
       if (firstCrop) body.set("crop1", JSON.stringify(firstCrop));
       if (secondCrop) body.set("crop2", JSON.stringify(secondCrop));
       return fetch("/api/transform", {
@@ -286,6 +307,10 @@ export function MorphApp() {
   }
 
   const ready = Boolean(first && second);
+  const voiceLineCount = voiceLineLength(normalizeVoiceLine(voiceLine));
+  const voiceLineMax = VOICE_LINE_LIMITS[duration];
+  const voiceLineTooLong = voiceLineCount > voiceLineMax;
+  const hasVoiceLine = voiceLineCount > 0;
 
   const shell =
     "mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-[max(1.75rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]";
@@ -428,12 +453,80 @@ export function MorphApp() {
               >
                 <span>{option.value} seconds</span>
                 <span className={cn("text-xs", selected ? "text-black/60" : "text-white/60")}>
-                  {option.cost}
+                  {hasVoiceLine ? option.voiced : option.silent}
                 </span>
               </button>
             );
           })}
         </div>
+      </div>
+
+
+      <div className="mt-6">
+        <div className="mb-2 flex items-baseline justify-between">
+          <label htmlFor="voice-line" className="text-sm text-white/70">
+            Voice line <span className="text-white/50">(optional)</span>
+          </label>
+          <span
+            className={cn("text-xs tabular-nums", voiceLineTooLong ? "text-red-300" : "text-white/50")}
+            aria-live="polite"
+          >
+            {voiceLineCount}/{voiceLineMax}
+          </span>
+        </div>
+        <textarea
+          id="voice-line"
+          rows={2}
+          value={voiceLine}
+          disabled={busy}
+          onChange={(event) => setVoiceLine(event.target.value)}
+          placeholder="What should the character say?"
+          aria-describedby="voice-line-help"
+          className="w-full resize-none border border-white bg-black px-3 py-2 text-base text-white outline-none placeholder:text-white/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
+        />
+        <p id="voice-line-help" className="mt-1 text-xs text-white/50">
+          {voiceLineTooLong
+            ? `Too long for a ${duration} second video. Shorten it to ${voiceLineMax} characters.`
+            : hasVoiceLine
+              ? `The character speaks this line with matching lip movement. Voice adds cost: about $0.84 for 5 seconds, $1.68 for 10 seconds.`
+              : "Leave empty for a silent clip."}
+        </p>
+        {hasVoiceLine ? (
+          <div className="mt-3">
+            <p id="voice-label" className="mb-2 text-sm text-white/70">
+              Voice
+            </p>
+            <div
+              role="radiogroup"
+              aria-labelledby="voice-label"
+              className="grid grid-cols-5 border border-white"
+            >
+              {VOICE_OPTIONS.map((option, index) => {
+                const selected = voice === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={busy}
+                    onClick={() => {
+                      setVoice(option.value);
+                      localStorage.setItem(VOICE_KEY, option.value);
+                    }}
+                    className={cn(
+                      "h-11 text-sm disabled:opacity-60",
+                      index > 0 && "border-l border-white",
+                      selected ? "bg-white text-black" : "bg-black text-white",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-6 flex flex-col gap-3">
@@ -446,7 +539,7 @@ export function MorphApp() {
               size="lg"
               variant={selected ? "default" : "outline"}
               aria-pressed={selected}
-              disabled={!ready || busy}
+              disabled={!ready || busy || voiceLineTooLong}
               className={cn(
                 "h-12 w-full border-white text-base",
                 selected ? "bg-white text-black" : "bg-black text-white",

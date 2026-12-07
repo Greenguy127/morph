@@ -4,6 +4,7 @@ import {
   type MorphErrorKind,
 } from "@/lib/errors";
 import type { Region } from "@/lib/regions";
+import { voicePromptSuffix, type VoiceLine } from "@/lib/voice-line";
 
 /**
  * Kling 3.0 Pro image-to-video. Schema checked against fal on 2026-12-07:
@@ -13,7 +14,9 @@ import type { Region } from "@/lib/regions";
  * the app push away from cover-and-reveal transitions.
  * It exposes enable_safety_checker (default true). The app never sends
  * that field, so the provider safety filter stays on. Do not add it.
- * generate_audio defaults to true and costs extra; the app sends false.
+ * generate_audio defaults to true and costs extra ($0.168/s with audio,
+ * $0.112/s without). The app sends false unless the user gives a voice line;
+ * then it sends true and adds the quoted line to the prompt.
  */
 export const FAL_ENDPOINT = "fal-ai/kling-video/v3/pro/image-to-video";
 
@@ -81,8 +84,11 @@ export type MorphInput = {
   start_image_url: string;
   end_image_url: string;
   duration: MorphDuration;
-  generate_audio: false;
+  generate_audio: boolean;
 };
+
+/** The voice line for this clip, or null for a silent clip. */
+export type MorphVoice = VoiceLine | null;
 
 /** The region prompt, with any mention of the clip length matching the chosen duration. */
 export function promptForRegion(region: Region, duration: MorphDuration): string {
@@ -97,15 +103,17 @@ export function buildMorphInput(
   endUrl: string,
   region: Region,
   duration: MorphDuration = DEFAULT_MORPH_DURATION,
+  voice: MorphVoice = null,
 ): MorphInput {
+  const basePrompt = promptForRegion(region, duration);
   return {
-    prompt: promptForRegion(region, duration),
+    prompt: voice ? `${basePrompt} ${voicePromptSuffix(voice)}` : basePrompt,
     negative_prompt: region === "face" ? FACE_NEGATIVE_PROMPT : MORPH_NEGATIVE_PROMPT,
     cfg_scale: region === "face" ? FACE_CFG_SCALE : MORPH_CFG_SCALE,
     start_image_url: startUrl,
     end_image_url: endUrl,
     duration,
-    generate_audio: false,
+    generate_audio: Boolean(voice),
   };
 }
 
@@ -150,6 +158,7 @@ export async function runMorph(options: {
   gateway: FalGateway;
   region: Region;
   duration?: MorphDuration;
+  voice?: MorphVoice;
   onProgress: (update: ProgressUpdate) => void;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
@@ -188,6 +197,7 @@ export async function runMorph(options: {
       endUrl,
       options.region,
       options.duration ?? DEFAULT_MORPH_DURATION,
+      options.voice ?? null,
     ),
   );
 

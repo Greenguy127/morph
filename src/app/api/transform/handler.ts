@@ -12,8 +12,17 @@ import {
   DEFAULT_MORPH_DURATION,
   isMorphDuration,
   type MorphDuration,
+  type MorphVoice,
   type ProgressUpdate,
 } from "@/lib/morph";
+import {
+  DEFAULT_VOICE,
+  isVoiceOption,
+  normalizeVoiceLine,
+  voiceLineLength,
+  voiceLineLimit,
+} from "@/lib/voice-line";
+import { VOICE_LINE_BLOCKED_MESSAGE, checkVoiceLine } from "@/lib/voice-moderation";
 import { isRegion, parseCrop, presetCrop, type Region } from "@/lib/regions";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -25,6 +34,7 @@ export type TransformDeps = {
     end: Blob;
     region: Region;
     duration: MorphDuration;
+    voice: MorphVoice;
     onProgress: (update: ProgressUpdate) => void;
     signal: AbortSignal;
   }) => Promise<string>;
@@ -116,6 +126,30 @@ export async function handleTransform(
   const duration: MorphDuration =
     durationValue === null ? DEFAULT_MORPH_DURATION : durationValue;
 
+  const voiceLineValue = form.get("voiceLine");
+  if (voiceLineValue !== null && typeof voiceLineValue !== "string") {
+    return jsonError(400, "The voice line needs to be text.");
+  }
+  const voiceText = normalizeVoiceLine(voiceLineValue ?? "");
+  const voiceValue = form.get("voice");
+  if (voiceValue !== null && !isVoiceOption(voiceValue)) {
+    return jsonError(400, "Choose Auto, Female, Male, Deep, or Soft for the voice.");
+  }
+  let voice: MorphVoice = null;
+  if (voiceText) {
+    const limit = voiceLineLimit(duration);
+    if (voiceLineLength(voiceText) > limit) {
+      return jsonError(
+        400,
+        `That voice line is too long for a ${duration} second video. Keep it to ${limit} characters.`,
+      );
+    }
+    if (checkVoiceLine(voiceText)) {
+      return jsonError(400, VOICE_LINE_BLOCKED_MESSAGE);
+    }
+    voice = { text: voiceText, voice: voiceValue ?? DEFAULT_VOICE };
+  }
+
   const encoder = new TextEncoder();
   let closed = false;
   const stream = new ReadableStream({
@@ -188,6 +222,7 @@ export async function handleTransform(
             end: endFrame,
             region,
             duration,
+            voice,
             signal: request.signal,
             onProgress: (update) => send({ type: "progress", ...update }),
           });

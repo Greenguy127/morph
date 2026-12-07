@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -71,6 +71,26 @@ function centerIsGreen(frame: {
   return g > 180 && r < 80 && b < 80;
 }
 
+function probeStreams(file: string) {
+  return new Promise<string[]>((resolve, reject) => {
+    const child = spawn("ffprobe", [
+      "-v", "error",
+      "-show_entries", "stream=codec_type",
+      "-of", "csv=p=0",
+      file,
+    ]);
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve(out.split(/\s+/).filter(Boolean));
+      else reject(new Error(`ffprobe exited ${code}`));
+    });
+  });
+}
+
 describe("burnAiWatermark", () => {
   it("keeps a visible AI mark in a corner for the whole clip", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "morph-src-"));
@@ -102,6 +122,31 @@ describe("burnAiWatermark", () => {
       assert.ok(countCorner(late) > 12, "late frame is missing the corner mark");
       assert.equal(centerIsGreen(early), true);
       assert.equal(centerIsGreen(late), true);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the audio track and the AI mark when the clip has sound", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "morph-audio-"));
+    const source = path.join(directory, "source.mp4");
+    try {
+      await run("ffmpeg", [
+        "-y",
+        "-f", "lavfi", "-i", "color=c=0x00ff00:s=640x360:d=2",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-shortest",
+        source,
+      ]);
+      const marked = await burnAiWatermark(await readFile(source));
+      const markedPath = path.join(directory, "marked.mp4");
+      await writeFile(markedPath, marked);
+      const streams = await probeStreams(markedPath);
+      assert.ok(streams.includes("video"), "video stream missing");
+      assert.ok(streams.includes("audio"), "audio stream was dropped by the watermark pass");
+      const frame = await sample(markedPath, "1.0");
+      assert.ok(countCorner(frame) > 12, "frame is missing the corner mark");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

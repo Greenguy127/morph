@@ -206,4 +206,75 @@ describe("handleTransform", () => {
     assert.match(((await bad.json()) as { error: string }).error, /5 second or 10 second/);
     assert.deepEqual(seen, ["5", "10"]);
   });
+
+  it("passes a voice line and voice through, and sends none when empty", async () => {
+    const seen: unknown[] = [];
+    const fake = deps({
+      async run({ voice }) {
+        seen.push(voice);
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const withLine = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", voiceLine: "  Hello   there ", voice: "male" }),
+      fake,
+    );
+    await events(withLine);
+    const empty = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", voiceLine: "   " }),
+      fake,
+    );
+    await events(empty);
+    assert.deepEqual(seen, [{ text: "Hello there", voice: "male" }, null]);
+  });
+
+  it("rejects a voice line that is too long for the chosen length", async () => {
+    let runs = 0;
+    const fake = deps({
+      async run() {
+        runs += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const long = "a".repeat(101);
+    const five = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", duration: "5", voiceLine: long }),
+      fake,
+    );
+    assert.equal(five.status, 400);
+    assert.match(((await five.json()) as { error: string }).error, /too long for a 5 second video.*100 characters/);
+    const ten = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", duration: "10", voiceLine: long }),
+      fake,
+    );
+    assert.equal(ten.status, 200);
+    await events(ten);
+    assert.equal(runs, 1);
+  });
+
+  it("rejects a blocked voice line before any paid call", async () => {
+    let runs = 0;
+    const fake = deps({
+      async run() {
+        runs += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const response = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", voiceLine: "I will kill you" }),
+      fake,
+    );
+    assert.equal(response.status, 400);
+    assert.match(((await response.json()) as { error: string }).error, /Voice lines can't include/);
+    assert.equal(runs, 0);
+  });
+
+  it("rejects an unknown voice option", async () => {
+    const response = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", voiceLine: "Hi", voice: "robot" }),
+      deps(),
+    );
+    assert.equal(response.status, 400);
+    assert.match(((await response.json()) as { error: string }).error, /Auto, Female, Male, Deep, or Soft/);
+  });
 });
