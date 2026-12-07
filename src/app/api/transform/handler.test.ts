@@ -175,4 +175,35 @@ describe("handleTransform", () => {
     assert.equal(fake.saved.length, 0);
     assert.equal(fake.aborted, 1);
   });
+
+  it("passes a 5 second length through and rejects other lengths", async () => {
+    const seen: string[] = [];
+    const fake = deps({
+      async run({ duration, onProgress }) {
+        seen.push(duration);
+        onProgress({ message: "ok", percent: 50 });
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const ok = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", duration: "5" }),
+      fake,
+    );
+    assert.equal(ok.status, 200);
+    await events(ok);
+    const missing = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face" }),
+      fake,
+    );
+    await events(missing);
+    assert.deepEqual(seen, ["5", "10"]);
+
+    const bad = await handleTransform(
+      request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", duration: "7" }),
+      fake,
+    );
+    assert.equal(bad.status, 400);
+    assert.match(((await bad.json()) as { error: string }).error, /5 second or 10 second/);
+    assert.deepEqual(seen, ["5", "10"]);
+  });
 });

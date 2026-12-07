@@ -19,8 +19,19 @@ import {
   type Region,
   type Size,
 } from "@/lib/regions";
+import {
+  DEFAULT_MORPH_DURATION,
+  isMorphDuration,
+  type MorphDuration,
+} from "@/lib/morph";
 
 const PASSCODE_KEY = "morph-passcode";
+const DURATION_KEY = "morph-duration";
+
+const DURATION_OPTIONS: { value: MorphDuration; cost: string }[] = [
+  { value: "5", cost: "about $0.56" },
+  { value: "10", cost: "about $1.12" },
+];
 
 type Slot = {
   file: File;
@@ -62,6 +73,7 @@ export function MorphApp() {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [region, setRegion] = useState<Region | null>(null);
+  const [duration, setDuration] = useState<MorphDuration>(DEFAULT_MORPH_DURATION);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -70,6 +82,8 @@ export function MorphApp() {
 
   useEffect(() => {
     setPasscode(localStorage.getItem(PASSCODE_KEY) ?? "");
+    const savedDuration = localStorage.getItem(DURATION_KEY);
+    if (isMorphDuration(savedDuration)) setDuration(savedDuration);
   }, []);
 
   useEffect(() => {
@@ -161,6 +175,7 @@ export function MorphApp() {
       body.set("image1", first.file);
       body.set("image2", second.file);
       body.set("region", chosen);
+      body.set("duration", duration);
       if (firstCrop) body.set("crop1", JSON.stringify(firstCrop));
       if (secondCrop) body.set("crop2", JSON.stringify(secondCrop));
       return fetch("/api/transform", {
@@ -331,7 +346,7 @@ export function MorphApp() {
     <main className={shell}>
       <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
       <p className="mt-2 text-sm text-white/70">
-        Two photos. Ten seconds. The first becomes the second.
+        Two photos. The first becomes the second.
       </p>
 
       <div className="mt-8 flex items-center">
@@ -381,6 +396,44 @@ export function MorphApp() {
             }
           }}
         />
+      </div>
+
+      <div className="mt-6">
+        <p id="duration-label" className="mb-2 text-sm text-white/70">
+          Video length
+        </p>
+        <div
+          role="radiogroup"
+          aria-labelledby="duration-label"
+          className="grid grid-cols-2 border border-white"
+        >
+          {DURATION_OPTIONS.map((option, index) => {
+            const selected = duration === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={busy}
+                onClick={() => {
+                  setDuration(option.value);
+                  localStorage.setItem(DURATION_KEY, option.value);
+                }}
+                className={cn(
+                  "flex h-14 flex-col items-center justify-center text-base leading-tight disabled:opacity-60",
+                  index === 1 && "border-l border-white",
+                  selected ? "bg-white text-black" : "bg-black text-white",
+                )}
+              >
+                <span>{option.value} seconds</span>
+                <span className={cn("text-xs", selected ? "text-black/60" : "text-white/60")}>
+                  {option.cost}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="mt-6 flex flex-col gap-3">

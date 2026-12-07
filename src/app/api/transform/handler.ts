@@ -8,7 +8,12 @@ import {
   matchRectAspects,
   orientImage,
 } from "@/lib/images";
-import type { ProgressUpdate } from "@/lib/morph";
+import {
+  DEFAULT_MORPH_DURATION,
+  isMorphDuration,
+  type MorphDuration,
+  type ProgressUpdate,
+} from "@/lib/morph";
 import { isRegion, parseCrop, presetCrop, type Region } from "@/lib/regions";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -19,6 +24,7 @@ export type TransformDeps = {
     start: Blob;
     end: Blob;
     region: Region;
+    duration: MorphDuration;
     onProgress: (update: ProgressUpdate) => void;
     signal: AbortSignal;
   }) => Promise<string>;
@@ -103,6 +109,13 @@ export async function handleTransform(
   }
   const region: Region = regionValue;
 
+  const durationValue = form.get("duration");
+  if (durationValue !== null && !isMorphDuration(durationValue)) {
+    return jsonError(400, "Choose a 5 second or 10 second video.");
+  }
+  const duration: MorphDuration =
+    durationValue === null ? DEFAULT_MORPH_DURATION : durationValue;
+
   const encoder = new TextEncoder();
   let closed = false;
   const stream = new ReadableStream({
@@ -174,6 +187,7 @@ export async function handleTransform(
             start: startFrame,
             end: endFrame,
             region,
+            duration,
             signal: request.signal,
             onProgress: (update) => send({ type: "progress", ...update }),
           });

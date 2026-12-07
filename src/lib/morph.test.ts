@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import { MorphError } from "./errors";
 import {
   FAL_ENDPOINT,
-  MORPH_DURATION_SECONDS,
+  DEFAULT_MORPH_DURATION,
+  isMorphDuration,
+  promptForRegion,
   FACE_CFG_SCALE,
   FACE_NEGATIVE_PROMPT,
   MORPH_CFG_SCALE,
@@ -57,7 +59,7 @@ describe("buildMorphInput", () => {
       "prompt",
       "start_image_url",
     ]);
-    assert.equal(input.duration, MORPH_DURATION_SECONDS);
+    assert.equal(input.duration, DEFAULT_MORPH_DURATION);
     assert.equal(input.duration, "10");
     assert.equal(input.start_image_url, "https://cdn.example/a.jpg");
     assert.equal(input.end_image_url, "https://cdn.example/b.jpg");
@@ -222,5 +224,32 @@ describe("runMorph", () => {
         return true;
       },
     );
+  });
+});
+
+describe("video length", () => {
+  it("allows only 5 or 10 seconds", () => {
+    assert.equal(isMorphDuration("5"), true);
+    assert.equal(isMorphDuration("10"), true);
+    for (const bad of ["3", "15", "7", "", 5, null, undefined]) {
+      assert.equal(isMorphDuration(bad), false, String(bad));
+    }
+  });
+
+  it("sends the chosen length as the string duration Kling expects", () => {
+    for (const d of ["5", "10"] as const) {
+      const input = buildMorphInput("https://cdn.example/a.jpg", "https://cdn.example/b.jpg", "face", d);
+      assert.equal(input.duration, d);
+    }
+    assert.equal(buildMorphInput("a", "b", "torso").duration, "10");
+  });
+
+  it("adapts the face prompt to the chosen length", () => {
+    assert.match(promptForRegion("face", "5"), /across the full five seconds/);
+    assert.doesNotMatch(promptForRegion("face", "5"), /ten seconds/);
+    assert.match(promptForRegion("face", "10"), /across the full ten seconds/);
+    for (const region of ["torso", "hips"] as const) {
+      assert.doesNotMatch(promptForRegion(region, "5"), /ten seconds|10 seconds/);
+    }
   });
 });

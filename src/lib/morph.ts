@@ -17,7 +17,15 @@ import type { Region } from "@/lib/regions";
  */
 export const FAL_ENDPOINT = "fal-ai/kling-video/v3/pro/image-to-video";
 
-export const MORPH_DURATION_SECONDS = "10" as const;
+export const MORPH_DURATIONS = ["5", "10"] as const;
+export type MorphDuration = (typeof MORPH_DURATIONS)[number];
+export const DEFAULT_MORPH_DURATION: MorphDuration = "10";
+
+export function isMorphDuration(value: unknown): value is MorphDuration {
+  return typeof value === "string" && (MORPH_DURATIONS as readonly string[]).includes(value);
+}
+
+const DURATION_WORDS: Record<MorphDuration, string> = { "5": "five", "10": "ten" };
 
 /** Modestly above the 0.5 default so the model follows the morph prompt more closely. */
 export const MORPH_CFG_SCALE = 0.7;
@@ -25,6 +33,7 @@ export const MORPH_CFG_SCALE = 0.7;
 const PROMPT_TAIL =
   "The close-up framing stays the same for the whole clip, and it stays fully visible and uncovered the entire time, gently swaying and jiggling. Finish on the closing frame.";
 
+/** Prompts for the default 10-second clip. Use {@link promptForRegion} for a chosen length. */
 export const REGION_PROMPTS: Record<Region, string> = {
   face: [
     "Gradual, even reshaping of the facial features at a steady pace across the full ten seconds: face shape, nose, eyes, lips, jaw, and hair.",
@@ -71,22 +80,31 @@ export type MorphInput = {
   cfg_scale: number;
   start_image_url: string;
   end_image_url: string;
-  duration: "10";
+  duration: MorphDuration;
   generate_audio: false;
 };
+
+/** The region prompt, with any mention of the clip length matching the chosen duration. */
+export function promptForRegion(region: Region, duration: MorphDuration): string {
+  return REGION_PROMPTS[region].replace(
+    /across the full (five|ten) seconds/g,
+    `across the full ${DURATION_WORDS[duration]} seconds`,
+  );
+}
 
 export function buildMorphInput(
   startUrl: string,
   endUrl: string,
   region: Region,
+  duration: MorphDuration = DEFAULT_MORPH_DURATION,
 ): MorphInput {
   return {
-    prompt: REGION_PROMPTS[region],
+    prompt: promptForRegion(region, duration),
     negative_prompt: region === "face" ? FACE_NEGATIVE_PROMPT : MORPH_NEGATIVE_PROMPT,
     cfg_scale: region === "face" ? FACE_CFG_SCALE : MORPH_CFG_SCALE,
     start_image_url: startUrl,
     end_image_url: endUrl,
-    duration: MORPH_DURATION_SECONDS,
+    duration,
     generate_audio: false,
   };
 }
@@ -131,6 +149,7 @@ export async function runMorph(options: {
   end: Blob;
   gateway: FalGateway;
   region: Region;
+  duration?: MorphDuration;
   onProgress: (update: ProgressUpdate) => void;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
@@ -164,7 +183,12 @@ export async function runMorph(options: {
 
   options.onProgress({ message: "Starting the transformation", percent: 32 });
   const { requestId } = await options.gateway.submit(
-    buildMorphInput(startUrl, endUrl, options.region),
+    buildMorphInput(
+      startUrl,
+      endUrl,
+      options.region,
+      options.duration ?? DEFAULT_MORPH_DURATION,
+    ),
   );
 
   const started = now();
