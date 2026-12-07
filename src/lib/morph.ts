@@ -5,50 +5,55 @@ import {
 } from "@/lib/errors";
 
 /**
- * Kling 4.0 image-to-video. Schema rechecked against fal on 2026-12-07:
+ * Kling 3.0 Pro image-to-video. Schema checked against fal on 2026-12-07:
  * start_image_url is the first frame, end_image_url is the last frame,
- * duration is an integer from 3 to 30. Supported fields are prompt,
- * start_image_url, middle_image_urls, end_image_url, multi_prompt,
- * duration, resolution, and hdr. This endpoint does not accept
- * negative_prompt or cfg_scale, so avoidance rules live in the prompt.
- * It also does not expose a safety-checker switch. Do not add one,
- * and do not send a disable flag.
+ * duration is a string enum ("3".."15"). Unlike Kling 4.0, this endpoint
+ * accepts negative_prompt and cfg_scale (0 to 1, default 0.5), which let
+ * the app push away from cover-and-reveal transitions.
+ * It exposes enable_safety_checker (default true). The app never sends
+ * that field, so the provider safety filter stays on. Do not add it.
+ * generate_audio defaults to true and costs extra; the app sends false.
  */
-export const FAL_ENDPOINT = "kling/v4/image-to-video";
+export const FAL_ENDPOINT = "fal-ai/kling-video/v3/pro/image-to-video";
 
-export const MORPH_DURATION_SECONDS = 10;
+export const MORPH_DURATION_SECONDS = "10" as const;
 
-export const MORPH_RESOLUTION = "1080p" as const;
+/** Modestly above the 0.5 default so the model follows the morph prompt more closely. */
+export const MORPH_CFG_SCALE = 0.7;
 
 export const MORPH_PROMPT = [
-  "The opening frame is the starting subject and the closing frame is the finished subject.",
-  "This is one continuous, unbroken camera shot held nearly still for the full ten seconds.",
-  "The subject in the opening frame smoothly and gradually transforms into the subject in the closing frame through growth and change of shape and size: it grows, shrinks, stretches, and reshapes so its proportions, size, and silhouette change fluidly and continuously until it becomes the finished subject.",
-  "Face or features, body, skin or fur, clothing, pose, and the surrounding scene all change together as part of that same gradual bodily transformation, never by being covered up or swapped in all at once.",
-  "Throughout the transformation the subject gently sways and jiggles, with a soft side-to-side drift and a slight bounce.",
-  "It works the same when a person becomes another person, a person becomes a creature, or a creature becomes another creature.",
-  "Do not use cuts, scene transitions, fades, dissolves, wipes, flashes, or instant swaps.",
-  "Do not use a curtain, cloth, clothing, or fabric falling over, dropping down, or covering the subject to hide the change or reveal the next form.",
-  "Do not occlude the subject to conceal a jump or a sudden replacement.",
-  "No extra subjects and no on-screen text.",
-  "Finish on the ending image.",
+  "Slow, continuous physical morph in one unbroken shot, camera nearly still.",
+  "The subject's body proportions swell and shrink, the torso and limbs stretch and reshape, and the silhouette changes fluidly and gradually, second by second, from the opening frame into the closing frame.",
+  "The subject stays fully visible and uncovered the entire time, gently swaying and jiggling.",
+  "Finish on the closing frame.",
 ].join(" ");
+
+export const MORPH_NEGATIVE_PROMPT = [
+  "cuts, jump cuts, scene change, scene transition, fade, dissolve, crossfade, wipe, flash",
+  "curtain, cloth falling, fabric dropping over the subject, clothing pulled open, jacket opening, outfit reveal",
+  "occlusion, subject covered, subject hidden, instant swap, sudden replacement, multi-shot",
+  "blur, distort, low quality",
+].join(", ");
 
 export type MorphInput = {
   prompt: string;
+  negative_prompt: string;
+  cfg_scale: number;
   start_image_url: string;
   end_image_url: string;
-  duration: number;
-  resolution: "720p" | "1080p";
+  duration: "10";
+  generate_audio: false;
 };
 
 export function buildMorphInput(startUrl: string, endUrl: string): MorphInput {
   return {
     prompt: MORPH_PROMPT,
+    negative_prompt: MORPH_NEGATIVE_PROMPT,
+    cfg_scale: MORPH_CFG_SCALE,
     start_image_url: startUrl,
     end_image_url: endUrl,
     duration: MORPH_DURATION_SECONDS,
-    resolution: MORPH_RESOLUTION,
+    generate_audio: false,
   };
 }
 

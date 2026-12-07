@@ -4,6 +4,8 @@ import { MorphError } from "./errors";
 import {
   FAL_ENDPOINT,
   MORPH_DURATION_SECONDS,
+  MORPH_CFG_SCALE,
+  MORPH_NEGATIVE_PROMPT,
   MORPH_PROMPT,
   buildMorphInput,
   runMorph,
@@ -43,32 +45,41 @@ function gateway(overrides: Partial<FalGateway> = {}): FalGateway & {
 describe("buildMorphInput", () => {
   it("locks the first frame, last frame, and a 10 second duration", () => {
     const input = buildMorphInput("https://cdn.example/a.jpg", "https://cdn.example/b.jpg");
-    assert.equal(FAL_ENDPOINT, "kling/v4/image-to-video");
+    assert.equal(FAL_ENDPOINT, "fal-ai/kling-video/v3/pro/image-to-video");
     assert.deepEqual(Object.keys(input).sort(), [
+      "cfg_scale",
       "duration",
       "end_image_url",
+      "generate_audio",
+      "negative_prompt",
       "prompt",
-      "resolution",
       "start_image_url",
     ]);
     assert.equal(input.duration, MORPH_DURATION_SECONDS);
-    assert.equal(input.duration, 10);
+    assert.equal(input.duration, "10");
     assert.equal(input.start_image_url, "https://cdn.example/a.jpg");
     assert.equal(input.end_image_url, "https://cdn.example/b.jpg");
-    assert.equal(input.resolution, "1080p");
+    assert.equal(input.generate_audio, false);
+    assert.equal(input.cfg_scale, MORPH_CFG_SCALE);
+    assert.ok(input.cfg_scale > 0.5 && input.cfg_scale <= 1);
+    assert.equal(input.negative_prompt, MORPH_NEGATIVE_PROMPT);
     assert.equal("enable_safety_checker" in input, false);
-    assert.equal("negative_prompt" in input, false);
-    assert.equal("cfg_scale" in input, false);
-    assert.match(MORPH_PROMPT, /continuous, unbroken camera shot/);
-    assert.match(MORPH_PROMPT, /grows, shrinks, stretches, and reshapes/);
-    assert.match(MORPH_PROMPT, /proportions, size, and silhouette/);
-    assert.match(MORPH_PROMPT, /sways and jiggles/);
-    assert.match(MORPH_PROMPT, /person becomes another person/);
-    assert.match(MORPH_PROMPT, /person becomes a creature/);
-    assert.match(MORPH_PROMPT, /creature becomes another creature/);
-    assert.match(MORPH_PROMPT, /Do not use cuts, scene transitions, fades, dissolves, wipes, flashes, or instant swaps/);
-    assert.match(MORPH_PROMPT, /curtain, cloth, clothing, or fabric falling over/);
-    assert.match(MORPH_PROMPT, /reveal the next form/);
+
+    // Motion comes first, and the prompt stays short.
+    assert.match(MORPH_PROMPT, /^Slow, continuous physical morph/);
+    assert.ok(MORPH_PROMPT.length < 500, `prompt is ${MORPH_PROMPT.length} chars`);
+    assert.match(MORPH_PROMPT, /proportions swell and shrink/);
+    assert.match(MORPH_PROMPT, /stretch and reshape/);
+    assert.match(MORPH_PROMPT, /silhouette changes fluidly and gradually/);
+    assert.match(MORPH_PROMPT, /fully visible and uncovered/);
+    assert.match(MORPH_PROMPT, /swaying and jiggling/);
+    // Naming the unwanted reveal in the positive prompt can summon it.
+    assert.doesNotMatch(MORPH_PROMPT, /curtain|cloth|fabric|clothing|reveal/i);
+
+    assert.match(MORPH_NEGATIVE_PROMPT, /curtain/);
+    assert.match(MORPH_NEGATIVE_PROMPT, /clothing pulled open/);
+    assert.match(MORPH_NEGATIVE_PROMPT, /jacket opening/);
+    assert.match(MORPH_NEGATIVE_PROMPT, /instant swap/);
   });
 });
 
@@ -110,7 +121,8 @@ describe("runMorph", () => {
     assert.equal(url, "https://v3.fal.media/files/out.mp4");
     assert.equal(fake.submitted?.start_image_url.endsWith(".jpg"), true);
     assert.equal(fake.submitted?.end_image_url.endsWith(".jpg"), true);
-    assert.equal(fake.submitted?.duration, 10);
+    assert.equal(fake.submitted?.duration, "10");
+    assert.equal(fake.submitted?.generate_audio, false);
     assert.equal("enable_safety_checker" in (fake.submitted ?? {}), false);
   });
 

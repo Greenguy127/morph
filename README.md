@@ -44,24 +44,26 @@ If `FAL_KEY` is unset, Transform explains that and does not call fal.
 
 1. You pick two photos. The file input is `accept="image/*"` with no `capture` attribute, so the phone can offer the photo library.
 2. The server fits each photo to Kling’s frame rules (at least 300px, aspect ratio between 0.40 and 2.50) and uploads both to fal storage.
-3. It submits `kling/v4/image-to-video` on the fal queue and polls until the job finishes or 12 minutes pass.
+3. It submits `fal-ai/kling-video/v3/pro/image-to-video` on the fal queue and polls until the job finishes or 12 minutes pass.
 4. It downloads the clip, burns in the AI mark, and serves that file from this app. The provider URL is not what the page plays or saves.
 
-The baked-in prompt asks for one continuous, unbroken shot in which the subject grows, shrinks, stretches, and reshapes—proportions, size, and silhouette changing fluidly—until it becomes the second photo, with a gentle sway and jiggle the whole way. It explicitly rules out cuts, fades, dissolves, wipes, curtains, clothing or fabric dropping over the subject, and other instant reveals. It covers person to person, person to creature, and creature to creature. This endpoint does not accept a negative_prompt or cfg_scale, so those avoidance rules are written into the prompt itself.
+The baked-in prompt is short and leads with the motion: a slow, continuous physical morph in one unbroken shot, where the subject's body proportions swell and shrink, the torso and limbs stretch and reshape, and the silhouette changes fluidly until it becomes the second photo, staying fully visible and uncovered the whole time, with a gentle sway and jiggle. The words for the unwanted cover-and-reveal (curtain, cloth, clothing, reveal) are kept out of the prompt, because naming them can make a video model depict them; they go in `negative_prompt` instead. Kling 3.0 Pro accepts a negative prompt and `cfg_scale`, which Kling 4.0 did not.
 
-Parameters, checked against fal’s schema for `kling/v4/image-to-video`:
+Parameters, checked against fal’s schema for `fal-ai/kling-video/v3/pro/image-to-video`:
 
 | Field | Value |
 | --- | --- |
 | `start_image_url` | photo 1, the first frame |
 | `end_image_url` | photo 2, the last frame |
-| `duration` | `10` (integer seconds, allowed range 3–30) |
-| `resolution` | `1080p` |
+| `duration` | `"10"` (string seconds, allowed range 3–15) |
 | `prompt` | the morph prompt above |
+| `negative_prompt` | cuts, fades, dissolves, wipes, curtains, cloth or fabric dropping over the subject, clothing pulled open, jacket opening, occlusion, instant swaps |
+| `cfg_scale` | `0.7` (default 0.5, range 0–1) |
+| `generate_audio` | `false` (the default is true and costs more) |
 
-This endpoint does not take a safety-checker switch. The app never sends one, and there is no control to turn safety filters off. If fal blocks a pair of photos, the page says the safety filter stopped it.
+This endpoint has an `enable_safety_checker` field that defaults to on. The app never sends it, and there is no control to turn safety filters off. If fal blocks a pair of photos, the page says the safety filter stopped it.
 
-fal listed this endpoint at about $0.157 per second when the app was built, so a 10-second clip is on the order of $1.60 before any resolution adjustment. Check the live price in your fal dashboard. A generation often takes a few minutes.
+On 2026-12-07 fal’s price estimate for a 10-second clip was about $1.12 on Kling 3.0 Pro with audio off ($0.112 per second), versus about $2.35 on Kling 4.0 at 1080p ($0.235 per second). Check the live price in your fal dashboard. A generation often takes a few minutes.
 
 ## Scripts
 
