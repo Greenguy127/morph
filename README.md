@@ -47,7 +47,7 @@ If `FAL_KEY` is unset, Transform explains that and does not call fal.
 3. It submits `kling/v4/image-to-video` on the fal queue and polls until the job finishes or 12 minutes pass.
 4. It downloads the clip, burns in the AI mark, and serves that file from this app. The provider URL is not what the page plays or saves.
 
-The baked-in prompt asks for one continuous morph of everything in the first photo into everything in the second, with growth or shrinking when the subject’s size changes, and a gentle sway and jiggle the whole way. It covers person to person, person to creature, and creature to creature.
+The baked-in prompt asks for one continuous, unbroken shot in which the subject grows, shrinks, stretches, and reshapes—proportions, size, and silhouette changing fluidly—until it becomes the second photo, with a gentle sway and jiggle the whole way. It explicitly rules out cuts, fades, dissolves, wipes, curtains, clothing or fabric dropping over the subject, and other instant reveals. It covers person to person, person to creature, and creature to creature. This endpoint does not accept a negative_prompt or cfg_scale, so those avoidance rules are written into the prompt itself.
 
 Parameters, checked against fal’s schema for `kling/v4/image-to-video`:
 

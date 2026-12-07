@@ -5,10 +5,14 @@ import {
 } from "@/lib/errors";
 
 /**
- * Kling 4.0 image-to-video. Schema checked against fal on 2026-11-20:
+ * Kling 4.0 image-to-video. Schema rechecked against fal on 2026-12-07:
  * start_image_url is the first frame, end_image_url is the last frame,
- * duration is an integer from 3 to 30. This endpoint does not expose a
- * safety-checker switch. Do not add one, and do not send a disable flag.
+ * duration is an integer from 3 to 30. Supported fields are prompt,
+ * start_image_url, middle_image_urls, end_image_url, multi_prompt,
+ * duration, resolution, and hdr. This endpoint does not accept
+ * negative_prompt or cfg_scale, so avoidance rules live in the prompt.
+ * It also does not expose a safety-checker switch. Do not add one,
+ * and do not send a disable flag.
  */
 export const FAL_ENDPOINT = "kling/v4/image-to-video";
 
@@ -18,12 +22,15 @@ export const MORPH_RESOLUTION = "1080p" as const;
 
 export const MORPH_PROMPT = [
   "The opening frame is the starting subject and the closing frame is the finished subject.",
-  "Over a continuous ten seconds, everything in the starting image morphs smoothly into everything in the ending image: the subject, face or features, body, skin or fur, clothing, pose, and the surrounding scene all change together.",
-  "If the subject is larger or smaller in the ending image, show a clear, steady growth or shrinking so the size change reads.",
+  "This is one continuous, unbroken camera shot held nearly still for the full ten seconds.",
+  "The subject in the opening frame smoothly and gradually transforms into the subject in the closing frame through growth and change of shape and size: it grows, shrinks, stretches, and reshapes so its proportions, size, and silhouette change fluidly and continuously until it becomes the finished subject.",
+  "Face or features, body, skin or fur, clothing, pose, and the surrounding scene all change together as part of that same gradual bodily transformation, never by being covered up or swapped in all at once.",
   "Throughout the transformation the subject gently sways and jiggles, with a soft side-to-side drift and a slight bounce.",
-  "This is one shot with the camera held nearly still.",
   "It works the same when a person becomes another person, a person becomes a creature, or a creature becomes another creature.",
-  "No cuts, no extra subjects, and no on-screen text.",
+  "Do not use cuts, scene transitions, fades, dissolves, wipes, flashes, or instant swaps.",
+  "Do not use a curtain, cloth, clothing, or fabric falling over, dropping down, or covering the subject to hide the change or reveal the next form.",
+  "Do not occlude the subject to conceal a jump or a sudden replacement.",
+  "No extra subjects and no on-screen text.",
   "Finish on the ending image.",
 ].join(" ");
 

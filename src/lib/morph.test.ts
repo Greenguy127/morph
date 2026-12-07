@@ -57,13 +57,18 @@ describe("buildMorphInput", () => {
     assert.equal(input.end_image_url, "https://cdn.example/b.jpg");
     assert.equal(input.resolution, "1080p");
     assert.equal("enable_safety_checker" in input, false);
-    assert.match(MORPH_PROMPT, /morphs smoothly/);
-    assert.match(MORPH_PROMPT, /everything in the starting image/);
-    assert.match(MORPH_PROMPT, /growth or shrinking/);
+    assert.equal("negative_prompt" in input, false);
+    assert.equal("cfg_scale" in input, false);
+    assert.match(MORPH_PROMPT, /continuous, unbroken camera shot/);
+    assert.match(MORPH_PROMPT, /grows, shrinks, stretches, and reshapes/);
+    assert.match(MORPH_PROMPT, /proportions, size, and silhouette/);
     assert.match(MORPH_PROMPT, /sways and jiggles/);
     assert.match(MORPH_PROMPT, /person becomes another person/);
     assert.match(MORPH_PROMPT, /person becomes a creature/);
     assert.match(MORPH_PROMPT, /creature becomes another creature/);
+    assert.match(MORPH_PROMPT, /Do not use cuts, scene transitions, fades, dissolves, wipes, flashes, or instant swaps/);
+    assert.match(MORPH_PROMPT, /curtain, cloth, clothing, or fabric falling over/);
+    assert.match(MORPH_PROMPT, /reveal the next form/);
   });
 });
 
