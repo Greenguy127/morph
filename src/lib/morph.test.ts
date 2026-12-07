@@ -4,6 +4,8 @@ import { MorphError } from "./errors";
 import {
   FAL_ENDPOINT,
   MORPH_DURATION_SECONDS,
+  FACE_CFG_SCALE,
+  FACE_NEGATIVE_PROMPT,
   MORPH_CFG_SCALE,
   MORPH_NEGATIVE_PROMPT,
   REGION_PROMPTS,
@@ -69,7 +71,20 @@ describe("buildMorphInput", () => {
     assert.match(REGION_PROMPTS.torso, /^Slow, continuous physical morph/);
     assert.ok(REGION_PROMPTS.torso.length < 500, `prompt is ${REGION_PROMPTS.torso.length} chars`);
     assert.match(REGION_PROMPTS.torso, /torso and arms gradually grow, shrink, stretch, and reshape/);
-    assert.match(REGION_PROMPTS.face, /facial features and head shape gradually reshape/);
+    assert.match(REGION_PROMPTS.face, /^Gradual, even reshaping of the facial features at a steady pace across the full ten seconds/);
+    assert.match(REGION_PROMPTS.face, /head stays still and keeps facing the same direction/);
+    assert.match(REGION_PROMPTS.face, /locked, fixed camera/);
+    assert.match(REGION_PROMPTS.face, /full, healthy, and natural/);
+    assert.doesNotMatch(REGION_PROMPTS.face, /sway|jiggl|skull/i);
+    const face = buildMorphInput("https://cdn.example/a.jpg", "https://cdn.example/b.jpg", "face");
+    assert.equal(face.negative_prompt, FACE_NEGATIVE_PROMPT);
+    assert.equal(face.cfg_scale, FACE_CFG_SCALE);
+    assert.ok(FACE_CFG_SCALE > MORPH_CFG_SCALE && FACE_CFG_SCALE <= 1);
+    for (const term of ["sunken cheeks", "hollow face", "caved-in face", "gaunt", "skeletal", "collapsing features", "melting features", "sharp jaw ridges", "distorted anatomy", "deformed face", "head turning", "head rotation", "camera movement", "sudden snap", "curtain", "cuts"]) {
+      assert.ok(FACE_NEGATIVE_PROMPT.includes(term), term);
+    }
+    assert.equal(input.negative_prompt, MORPH_NEGATIVE_PROMPT);
+    assert.equal(input.cfg_scale, MORPH_CFG_SCALE);
     assert.match(REGION_PROMPTS.hips, /hips and legs gradually grow, shrink, stretch, and reshape/);
     for (const region of ["face", "torso", "hips"] as const) {
       assert.ok(REGION_PROMPTS[region].length < 600);

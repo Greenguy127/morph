@@ -27,9 +27,10 @@ const PROMPT_TAIL =
 
 export const REGION_PROMPTS: Record<Region, string> = {
   face: [
-    "Slow, continuous physical morph in one unbroken close-up of the face and head, camera nearly still.",
-    "The facial features and head shape gradually reshape: the skull, jaw, cheeks, nose, eyes, and hairline swell, shrink, and change proportions fluidly, second by second, from the opening frame into the closing frame.",
-    PROMPT_TAIL,
+    "Gradual, even reshaping of the facial features at a steady pace across the full ten seconds: face shape, nose, eyes, lips, jaw, and hair.",
+    "The head stays still and keeps facing the same direction, with a locked, fixed camera and no head turn.",
+    "No sudden snap at the end.",
+    "The face stays full, healthy, and natural at every moment.",
   ].join(" "),
   torso: [
     "Slow, continuous physical morph in one unbroken close-up of the torso and arms, camera nearly still.",
@@ -51,6 +52,19 @@ export const MORPH_NEGATIVE_PROMPT = [
   "blur, distort, low quality",
 ].join(", ");
 
+/** Face & Head only: the shared avoid terms plus the face-specific problems. */
+export const FACE_NEGATIVE_PROMPT = [
+  MORPH_NEGATIVE_PROMPT,
+  "sunken cheeks, hollow face, caved-in face, gaunt, skeletal",
+  "collapsing features, melting features, sharp jaw ridges",
+  "distorted anatomy, deformed face",
+  "head turning, head rotation, camera movement",
+  "sudden snap, jump",
+].join(", ");
+
+/** Modestly higher than the 0.7 used for the body regions, face only. */
+export const FACE_CFG_SCALE = 0.8;
+
 export type MorphInput = {
   prompt: string;
   negative_prompt: string;
@@ -68,8 +82,8 @@ export function buildMorphInput(
 ): MorphInput {
   return {
     prompt: REGION_PROMPTS[region],
-    negative_prompt: MORPH_NEGATIVE_PROMPT,
-    cfg_scale: MORPH_CFG_SCALE,
+    negative_prompt: region === "face" ? FACE_NEGATIVE_PROMPT : MORPH_NEGATIVE_PROMPT,
+    cfg_scale: region === "face" ? FACE_CFG_SCALE : MORPH_CFG_SCALE,
     start_image_url: startUrl,
     end_image_url: endUrl,
     duration: MORPH_DURATION_SECONDS,
