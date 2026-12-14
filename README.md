@@ -2,7 +2,7 @@
 
 A phone-first app that turns the subject in photo 1 into the subject in photo 2 as a 10-second video. It is an installable PWA: black screen, two photo boxes joined by a line, then the finished clip.
 
-The video is generated with fal’s Kling 4.0 first-frame / last-frame model. Photo 1 is the opening frame and photo 2 is the closing frame. After fal returns the clip, the server burns a small **AI** label into the top-right corner of every frame with ffmpeg. Playback and Save video both use that marked file.
+The video is generated with fal’s Kling 3.0 Pro first-frame / last-frame model. Photo 1 is the opening frame and photo 2 is the closing frame. Smooth mode (on by default) first makes four in-between stills, then five short clips, and joins them. After the final clip is ready, the server burns a small **AI** label into the top-right corner of every frame with ffmpeg. Playback and Save video both use that marked file.
 
 ## Requirements
 
@@ -63,7 +63,13 @@ Parameters, checked against fal’s schema for `fal-ai/kling-video/v3/pro/image-
 
 This endpoint has an `enable_safety_checker` field that defaults to on. The app never sends it, and there is no control to turn safety filters off. If fal blocks a pair of photos, the page says the safety filter stopped it.
 
-On 2026-12-07 fal’s price estimate for a 10-second clip was about $1.12 on Kling 3.0 Pro with audio off ($0.112 per second), versus about $2.35 on Kling 4.0 at 1080p ($0.235 per second). Check the live price in your fal dashboard. A generation often takes a few minutes.
+On 2026-12-14 fal’s price estimate for Kling 3.0 Pro was $0.112 per second with audio off and $0.168 per second with audio: about $0.56 or $0.84 for 5 seconds, and about $1.12 or $1.68 for 10 seconds. A single clip often takes a few minutes.
+
+## Smooth keyframes
+
+Transform can make one clip, or **Smooth: 6 keyframes** (the default). Smooth mode crops first, then asks `google/nano-banana-2.1/edit` for four stills at 20, 40, 60, and 80 percent of the way from photo 1 to photo 2. Each still is guided by both photos, and after the first one also by the previous still, so the change in shape and size stays even. Those six frames become five Kling 3.0 Pro clips. Kling’s shortest clip is 3 seconds, so the joined video is 15 seconds whether 5 or 10 was selected. The page shows that cost before you start. A voice line is not used in this mode, so it is not spoken once per clip; turn Smooth off to use a voice line.
+
+On 2026-12-14 that 15-second silent video was about $1.89: $1.68 for the five Kling clips, plus about $0.21 for the four stills at fal’s 1K token rates (the stills can move by a few cents with photo size). The browser polls a job id instead of holding one long request. Progress reads like “Making keyframes 2/4”, “Clip 3/5”, and “Joining”, and the four stills can be previewed as they arrive. ffmpeg replaces each shared boundary with the exact still, drops the duplicate frame at the join, and the AI mark is burned onto the joined file once. Provider safety filters stay on: the image calls send `safety_tolerance: "4"` (the model’s default, and there is no control to relax it) and the Kling calls leave `enable_safety_checker` at its default of on.
 
 ## Region buttons
 

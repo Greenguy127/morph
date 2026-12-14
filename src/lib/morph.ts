@@ -90,7 +90,11 @@ export type MorphInput = {
   start_image_url: string;
   /** Omitted in Talk only mode, which uses the start image alone. */
   end_image_url?: string;
-  duration: MorphDuration;
+  /**
+   * Kling's duration enum. Single clips use "5" or "10". Keyframe clips use
+   * "3", the shortest value this endpoint accepts.
+   */
+  duration: MorphDuration | "3";
   generate_audio: boolean;
 };
 

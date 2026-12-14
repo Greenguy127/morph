@@ -28,6 +28,11 @@ import {
   type MorphMode,
 } from "@/lib/morph";
 import {
+  KEYFRAME_LENGTH_NOTE,
+  estimateTransformUsd,
+  formatUsd,
+} from "@/lib/cost";
+import {
   DEFAULT_VOICE,
   VOICE_LINE_LIMITS,
   VOICE_OPTIONS,
@@ -39,6 +44,7 @@ import {
 
 const PASSCODE_KEY = "morph-passcode";
 const DURATION_KEY = "morph-duration";
+const SMOOTH_KEY = "morph-smooth";
 
 const VOICE_KEY = "morph-voice";
 const MODE_KEY = "morph-mode";
@@ -55,14 +61,10 @@ const FRAMING_OPTIONS: { value: TalkFraming; label: string }[] = [
   { value: "face", label: "Face close-up" },
 ];
 
-/** Kling 3.0 Pro on fal: $0.112/s without audio, $0.168/s with audio (read 2026-12-07). */
-const DURATION_OPTIONS: {
-  value: MorphDuration;
-  silent: string;
-  voiced: string;
-}[] = [
-  { value: "5", silent: "about $0.56", voiced: "about $0.84" },
-  { value: "10", silent: "about $1.12", voiced: "about $1.68" },
+/** Length choices for a single clip. Prices come from {@link estimateTransformUsd}. */
+const DURATION_OPTIONS: { value: MorphDuration }[] = [
+  { value: "5" },
+  { value: "10" },
 ];
 
 type Slot = {
@@ -79,6 +81,16 @@ type SsePayload =
   | { type: "progress"; message: string; percent: number }
   | { type: "complete"; videoUrl: string; downloadUrl: string }
   | { type: "error"; message: string };
+
+type JobPayload = {
+  status: "running" | "complete" | "error";
+  message: string;
+  percent: number;
+  previews?: string[];
+  videoUrl?: string;
+  downloadUrl?: string;
+  error?: string;
+};
 
 function takeEvents(buffer: string, onEvent: (payload: SsePayload) => void) {
   const chunks = buffer.split("\n\n");
@@ -112,6 +124,9 @@ export function MorphApp() {
   const [voice, setVoice] = useState<VoiceOption>(DEFAULT_VOICE);
   const [mode, setMode] = useState<MorphMode>(DEFAULT_MORPH_MODE);
   const [framing, setFraming] = useState<TalkFraming>("asis");
+  const [smooth, setSmooth] = useState(true);
+  const [previews, setPreviews] = useState<string[]>([]);
+  const previewBlobs = useRef<string[]>([]);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -129,6 +144,9 @@ export function MorphApp() {
     const savedFraming = localStorage.getItem(FRAMING_KEY);
     if (savedFraming === "asis" || savedFraming === "face")
       setFraming(savedFraming);
+    const savedSmooth = localStorage.getItem(SMOOTH_KEY);
+    if (savedSmooth === "0") setSmooth(false);
+    if (savedSmooth === "1") setSmooth(true);
   }, []);
 
   useEffect(() => {
@@ -143,6 +161,7 @@ export function MorphApp() {
       if (latest.current.second) {
         URL.revokeObjectURL(latest.current.second.previewUrl);
       }
+      for (const url of previewBlobs.current) URL.revokeObjectURL(url);
     };
   }, []);
 
@@ -216,6 +235,9 @@ export function MorphApp() {
     setError(null);
     setVideoUrl(null);
     setDownloadUrl(null);
+    for (const url of previewBlobs.current) URL.revokeObjectURL(url);
+    previewBlobs.current = [];
+    setPreviews([]);
     setProgress({ message: "Waking up the server…", percent: 4 });
 
     const post = () => {
@@ -238,6 +260,7 @@ export function MorphApp() {
         body.set("region", chosen);
         if (firstCrop) body.set("crop1", JSON.stringify(firstCrop));
         if (secondCrop) body.set("crop2", JSON.stringify(secondCrop));
+        body.set("keyframes", smooth ? "1" : "0");
       }
       return fetch("/api/transform", {
         method: "POST",
@@ -246,6 +269,85 @@ export function MorphApp() {
         headers: passcode ? { "X-Morph-Passcode": passcode } : undefined,
       });
     };
+
+    const authHeaders = passcode
+      ? { "X-Morph-Passcode": passcode }
+      : undefined;
+
+    async function pollJob(jobId: string) {
+      let seen = 0;
+      let misses = 0;
+      while (true) {
+        let polled: Response;
+        try {
+          polled = await fetch(`/api/transform/jobs/${jobId}`, {
+            cache: "no-store",
+            headers: authHeaders,
+          });
+        } catch (error) {
+          if (!isNoResponseNetworkError(error) || misses >= 20) throw error;
+          misses += 1;
+          setProgress({ message: "Waking up the server…", percent: 4 });
+          const ready = await waitForHealth();
+          if (!ready) {
+            setProgress(null);
+            setError(reachServerMessage());
+            return;
+          }
+          continue;
+        }
+        misses = 0;
+        if (polled.status === 401) {
+          localStorage.removeItem(PASSCODE_KEY);
+          setPasscode("");
+          throw new Error("Enter the access code first.");
+        }
+        const data = (await polled.json()) as JobPayload;
+        if (!polled.ok) {
+          throw new Error(
+            typeof data.error === "string"
+              ? data.error
+              : "The transformation failed. Try again in a moment.",
+          );
+        }
+        if (data.message) {
+          setProgress({ message: data.message, percent: data.percent ?? 0 });
+        }
+        const paths = data.previews ?? [];
+        if (paths.length > seen) {
+          const next = [...previewBlobs.current];
+          for (const framePath of paths.slice(seen)) {
+            try {
+              const image = await fetch(framePath, {
+                cache: "no-store",
+                headers: authHeaders,
+              });
+              if (!image.ok) continue;
+              next.push(URL.createObjectURL(await image.blob()));
+            } catch {
+              /* A preview is optional. The video still matters. */
+            }
+          }
+          previewBlobs.current = next;
+          setPreviews(next);
+          seen = paths.length;
+        }
+        if (data.status === "complete" && data.videoUrl && data.downloadUrl) {
+          setProgress(null);
+          setVideoUrl(data.videoUrl);
+          setDownloadUrl(data.downloadUrl);
+          return;
+        }
+        if (data.status === "error") {
+          setProgress(null);
+          setError(
+            data.error || "The transformation failed. Try again in a moment.",
+          );
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
 
     try {
       const awake = await waitForHealth();
@@ -282,6 +384,16 @@ export function MorphApp() {
         setPasscode("");
       }
       const contentType = response.headers.get("content-type") ?? "";
+      if (response.ok && contentType.includes("application/json")) {
+        const started = (await response.json()) as { jobId?: unknown; error?: unknown };
+        if (typeof started.jobId === "string") {
+          await pollJob(started.jobId);
+          return;
+        }
+        if (typeof started.error === "string" && started.error.length < 300) {
+          throw new Error(started.error);
+        }
+      }
       if (!response.ok || !contentType.includes("text/event-stream")) {
         let message = "The transformation failed. Try again in a moment.";
         try {
@@ -359,7 +471,14 @@ export function MorphApp() {
   const voiceLineMax = VOICE_LINE_LIMITS[duration];
   const voiceLineTooLong = voiceLineCount > voiceLineMax;
   const hasVoiceLine = voiceLineCount > 0;
+  const smoothOn = smooth && !talkMode;
+  const voiceBlocks = voiceLineTooLong && !smoothOn;
   const canTalk = Boolean(first) && hasVoiceLine && !voiceLineTooLong && !busy;
+  const smoothEstimate = estimateTransformUsd({
+    duration,
+    audio: false,
+    keyframes: true,
+  });
 
   function chooseMode(next: MorphMode) {
     if (busy || next === mode) return;
@@ -595,6 +714,11 @@ export function MorphApp() {
         >
           {DURATION_OPTIONS.map((option, index) => {
             const selected = duration === option.value;
+            const single = estimateTransformUsd({
+              duration: option.value,
+              audio: hasVoiceLine || talkMode,
+              keyframes: false,
+            });
             return (
               <button
                 key={option.value}
@@ -619,13 +743,49 @@ export function MorphApp() {
                     selected ? "text-black/60" : "text-white/60",
                   )}
                 >
-                  {hasVoiceLine || talkMode ? option.voiced : option.silent}
+                  {smoothOn
+                    ? `15s · ${formatUsd(smoothEstimate.usd)}`
+                    : formatUsd(single.usd)}
                 </span>
               </button>
             );
           })}
         </div>
       </div>
+
+      {talkMode ? null : (
+        <div className="mt-6">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={smooth}
+            disabled={busy}
+            onClick={() => {
+              const next = !smooth;
+              setSmooth(next);
+              localStorage.setItem(SMOOTH_KEY, next ? "1" : "0");
+            }}
+            className={cn(
+              "flex h-12 w-full items-center justify-between border border-white px-3 text-base disabled:opacity-60",
+              smooth ? "bg-white text-black" : "bg-black text-white",
+            )}
+          >
+            <span>Smooth: 6 keyframes</span>
+            <span className="text-sm">{smooth ? "On" : "Off"}</span>
+          </button>
+          {smooth ? (
+            <p className="mt-2 text-xs text-white/50">
+              {KEYFRAME_LENGTH_NOTE} Four in-between photos are made first, then
+              five clips are joined. A voice line is not used, so it is not
+              spoken on every clip.
+            </p>
+          ) : (
+            <p className="mt-2 text-xs text-white/50">
+              One clip from photo 1 straight to photo 2.
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="mt-6">
         <div className="mb-2 flex items-baseline justify-between">
@@ -656,15 +816,17 @@ export function MorphApp() {
           className="w-full resize-none border border-white bg-black px-3 py-2 text-base text-white outline-none placeholder:text-white/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
         />
         <p id="voice-line-help" className="mt-1 text-xs text-white/50">
-          {voiceLineTooLong
-            ? `Too long for a ${duration} second video. Shorten it to ${voiceLineMax} characters.`
-            : hasVoiceLine
-              ? `The character speaks this line with matching lip movement. Voice adds cost: about $0.84 for 5 seconds, $1.68 for 10 seconds.`
-              : talkMode
-                ? "Type what the person should say."
-                : "Leave empty for a silent clip."}
+          {smoothOn
+            ? "Voice lines are off while Smooth is on. Turn Smooth off to use this line."
+            : voiceLineTooLong
+              ? `Too long for a ${duration} second video. Shorten it to ${voiceLineMax} characters.`
+              : hasVoiceLine
+                ? `The character speaks this line with matching lip movement. Voice adds cost: ${formatUsd(estimateTransformUsd({ duration: "5", audio: true, keyframes: false }).usd)} for 5 seconds, ${formatUsd(estimateTransformUsd({ duration: "10", audio: true, keyframes: false }).usd)} for 10 seconds.`
+                : talkMode
+                  ? "Type what the person should say."
+                  : "Leave empty for a silent clip."}
         </p>
-        {hasVoiceLine || talkMode ? (
+        {(hasVoiceLine || talkMode) && !smoothOn ? (
           <div className="mt-3">
             <p id="voice-label" className="mb-2 text-sm text-white/70">
               Voice
@@ -737,7 +899,7 @@ export function MorphApp() {
                   size="lg"
                   variant={selected ? "default" : "outline"}
                   aria-pressed={selected}
-                  disabled={!ready || busy || voiceLineTooLong}
+                  disabled={!ready || busy || voiceBlocks}
                   className={cn(
                     "h-12 w-full border-white text-base",
                     selected ? "bg-white text-black" : "bg-black text-white",
@@ -769,6 +931,20 @@ export function MorphApp() {
           ) : null}
         </>
       )}
+
+      {previews.length > 0 ? (
+        <div className="mt-5 grid grid-cols-4 gap-2">
+          {previews.map((src, index) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={src}
+              src={src}
+              alt={`In-between photo ${index + 1} of 4`}
+              className="aspect-square w-full border border-white object-cover"
+            />
+          ))}
+        </div>
+      ) : null}
 
       {progress ? (
         <div className="mt-5" aria-live="polite">

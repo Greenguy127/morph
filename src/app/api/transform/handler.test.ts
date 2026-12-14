@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
+import { disposeTransformJobsForTests, getTransformJob } from "@/lib/jobs";
 import { MorphError } from "@/lib/errors";
 import sharp from "sharp";
 import { handleTransform, type TransformDeps } from "./handler";
@@ -86,6 +87,10 @@ function deps(overrides: Partial<TransformDeps> = {}): TransformDeps & {
 }
 
 describe("handleTransform", () => {
+  after(() => {
+    disposeTransformJobsForTests();
+  });
+
   it("asks for both photos", async () => {
     const response = await handleTransform(request(), deps());
     assert.equal(response.status, 400);
@@ -390,5 +395,79 @@ describe("talk only mode", () => {
       deps(),
     );
     assert.equal(badFraming.status, 400);
+  });
+
+  it("runs smooth keyframes as one joined video and ignores a voice line", async () => {
+    let singleRuns = 0;
+    let keyframeRuns = 0;
+    const fake = deps({
+      async run() {
+        singleRuns += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+      async runKeyframes({ region, onProgress, onKeyframe, workDir }) {
+        keyframeRuns += 1;
+        assert.equal(region, "torso");
+        onProgress({ message: "Making keyframes 2/4", percent: 30 });
+        const frame = path.join(workDir, "kf-1.jpg");
+        await writeFile(frame, "still");
+        onKeyframe(1, frame);
+        onProgress({ message: "Clip 3/5", percent: 70 });
+        onProgress({ message: "Joining", percent: 92 });
+        const joined = path.join(workDir, "joined.mp4");
+        await writeFile(joined, "joined-video");
+        return joined;
+      },
+    });
+    const response = await handleTransform(
+      request({
+        image1: await photo("a.jpg"),
+        image2: await photo("b.jpg"),
+        region: "torso",
+        keyframes: "1",
+        duration: "5",
+        voiceLine: "I will kill you",
+      }),
+      fake,
+    );
+    assert.equal(response.status, 202);
+    const body = (await response.json()) as { jobId: string };
+    assert.match(body.jobId, /^[0-9a-f-]{36}$/i);
+    let job = getTransformJob(body.jobId);
+    for (let attempt = 0; attempt < 50 && job?.status === "running"; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      job = getTransformJob(body.jobId);
+    }
+    assert.equal(job?.status, "complete");
+    assert.equal(job?.videoUrl, "/api/videos/11111111-1111-4111-8111-111111111111");
+    assert.deepEqual(fake.watermarked, ["joined-video"]);
+    assert.deepEqual(fake.saved, ["marked-video"]);
+    assert.equal(singleRuns, 0);
+    assert.equal(keyframeRuns, 1);
+    assert.equal(job?.frames.get(1)?.endsWith("kf-1.jpg"), true);
+  });
+
+  it("rejects an unknown keyframes value before any paid call", async () => {
+    let ran = false;
+    const response = await handleTransform(
+      request({
+        image1: await photo("a.jpg"),
+        image2: await photo("b.jpg"),
+        region: "face",
+        keyframes: "yes",
+      }),
+      deps({
+        async run() {
+          ran = true;
+          return "https://v3.fal.media/files/raw.mp4";
+        },
+      }),
+    );
+    assert.equal(response.status, 400);
+    assert.match(
+      ((await response.json()) as { error: string }).error,
+      /smooth keyframes/,
+    );
+    assert.equal(ran, false);
   });
 });

@@ -43,15 +43,21 @@ export function assertAllowedVideoUrl(raw: string): URL {
   return url;
 }
 
+const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+
 /**
- * Streams the provider video straight to `destPath` (never holding the clip in
- * memory) and returns the number of bytes written.
+ * Streams a provider file straight to `destPath` (never holding it in memory)
+ * and returns the number of bytes written.
  */
-export async function downloadProviderVideo(
+async function downloadAllowed(
   rawUrl: string,
   destPath: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
+  maxBytes: number,
+  noun: "video" | "image",
 ): Promise<number> {
+  const failed = `The ${noun} finished, but it could not be downloaded. Try again.`;
+  const tooLargeMessage = `The ${noun} finished, but it was too large to save.`;
   let current = rawUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -61,31 +67,20 @@ export async function downloadProviderVideo(
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel().catch(() => undefined);
       const location = response.headers.get("location");
-      if (!location) {
-        throw new MorphError(
-          "result",
-          "The video finished, but it could not be downloaded. Try again.",
-        );
-      }
+      if (!location) throw new MorphError("result", failed);
       current = new URL(location, url).toString();
       continue;
     }
 
     if (!response.ok || !response.body) {
       await response.body?.cancel().catch(() => undefined);
-      throw new MorphError(
-        "result",
-        "The video finished, but it could not be downloaded. Try again.",
-      );
+      throw new MorphError("result", failed);
     }
 
     const lengthHeader = response.headers.get("content-length");
-    if (lengthHeader && Number(lengthHeader) > MAX_BYTES) {
+    if (lengthHeader && Number(lengthHeader) > maxBytes) {
       await response.body.cancel().catch(() => undefined);
-      throw new MorphError(
-        "result",
-        "The video finished, but it was too large to save.",
-      );
+      throw new MorphError("result", tooLargeMessage);
     }
 
     let written = 0;
@@ -93,7 +88,7 @@ export async function downloadProviderVideo(
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         written += chunk.length;
-        if (written > MAX_BYTES) {
+        if (written > maxBytes) {
           tooLarge = true;
           callback(new Error("too large"));
           return;
@@ -110,26 +105,36 @@ export async function downloadProviderVideo(
       );
     } catch {
       await rm(destPath, { force: true });
-      throw new MorphError(
-        "result",
-        tooLarge
-          ? "The video finished, but it was too large to save."
-          : "The video finished, but it could not be downloaded. Try again.",
-      );
+      throw new MorphError("result", tooLarge ? tooLargeMessage : failed);
     }
 
     if (written === 0) {
       await rm(destPath, { force: true });
-      throw new MorphError(
-        "result",
-        "The video finished, but it could not be downloaded. Try again.",
-      );
+      throw new MorphError("result", failed);
     }
     return written;
   }
 
-  throw new MorphError(
-    "result",
-    "The video finished, but it could not be downloaded. Try again.",
-  );
+  throw new MorphError("result", failed);
+}
+
+/**
+ * Streams the provider video straight to `destPath` (never holding the clip in
+ * memory) and returns the number of bytes written.
+ */
+export function downloadProviderVideo(
+  rawUrl: string,
+  destPath: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<number> {
+  return downloadAllowed(rawUrl, destPath, fetchImpl, MAX_BYTES, "video");
+}
+
+/** Same host rules as the video download, with a smaller cap for stills. */
+export function downloadProviderFile(
+  rawUrl: string,
+  destPath: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<number> {
+  return downloadAllowed(rawUrl, destPath, fetchImpl, IMAGE_MAX_BYTES, "image");
 }

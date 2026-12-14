@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MorphError } from "@/lib/errors";
+import { withFfmpegLock } from "@/lib/ffmpeg-lock";
 
 const FONT_CANDIDATES = [
   "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -140,12 +141,8 @@ export function burnAiWatermarkFile(
   outputPath: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const turn = queue.then(() => encodeWithWatermark(inputPath, outputPath, signal));
-  queue = turn.catch(() => undefined);
-  return turn;
+  return withFfmpegLock(() => encodeWithWatermark(inputPath, outputPath, signal));
 }
-
-let queue: Promise<unknown> = Promise.resolve();
 
 async function encodeWithWatermark(
   inputPath: string,
