@@ -34,6 +34,11 @@ import {
 } from "@/lib/cost";
 import type { PartialAsset } from "@/lib/partials";
 import {
+  captureVideoLastFrame,
+  lastFinishedStill,
+  saveBlob,
+} from "@/lib/last-frame";
+import {
   DEFAULT_VOICE,
   VOICE_LINE_LIMITS,
   VOICE_OPTIONS,
@@ -179,6 +184,8 @@ export function MorphApp() {
   const [partials, setPartials] = useState<ShownPartial[]>([]);
   const [partialSummary, setPartialSummary] = useState<string | null>(null);
   const partialBlobs = useRef<string[]>([]);
+  const [frameBusy, setFrameBusy] = useState(false);
+  const [frameError, setFrameError] = useState<string | null>(null);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -295,6 +302,7 @@ export function MorphApp() {
     partialBlobs.current = [];
     setPartials([]);
     setPartialSummary(null);
+    setFrameError(null);
     setProgress({ message: "Waking up the server…", percent: 4 });
 
     const post = () => {
@@ -559,6 +567,23 @@ export function MorphApp() {
     } else {
       setFirstCrop(null);
       setSecondCrop(null);
+    }
+  }
+
+  async function downloadLastFrame(source: PartialAsset) {
+    setFrameError(null);
+    setFrameBusy(true);
+    try {
+      if (source.kind === "image") {
+        await savePartial({ ...source, label: "morph-last-frame" }, passcode);
+        return;
+      }
+      const blob = await captureVideoLastFrame(source.url);
+      saveBlob(blob, "morph-last-frame.jpg");
+    } catch {
+      setFrameError("The last frame could not be saved. Try again.");
+    } finally {
+      setFrameBusy(false);
     }
   }
 
@@ -1102,6 +1127,29 @@ export function MorphApp() {
                     Download what finished
                   </a>
                 ))}
+              {lastFinishedStill(partials) ? (
+                <button
+                  type="button"
+                  disabled={frameBusy}
+                  className={cn(
+                    buttonVariants({
+                      size: "lg",
+                      className: "h-12 w-full text-base",
+                    }),
+                  )}
+                  onClick={() => {
+                    const still = lastFinishedStill(partials);
+                    if (still) void downloadLastFrame(still);
+                  }}
+                >
+                  {frameBusy ? "Saving the last frame…" : "Download last frame"}
+                </button>
+              ) : null}
+              {frameError ? (
+                <p className="text-sm text-red-300" role="alert">
+                  {frameError}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -1118,18 +1166,45 @@ export function MorphApp() {
             preload="metadata"
             className="w-full border border-white bg-black"
           />
-          <a
-            className={cn(
-              buttonVariants({
-                size: "lg",
-                className: "mt-3 h-12 w-full text-base",
-              }),
-            )}
-            href={downloadUrl}
-            download="morph.mp4"
-          >
-            Save video
-          </a>
+          <div className="mt-3 flex flex-col gap-2">
+            <a
+              className={cn(
+                buttonVariants({
+                  size: "lg",
+                  className: "h-12 w-full text-base",
+                }),
+              )}
+              href={downloadUrl}
+              download="morph.mp4"
+            >
+              Save video
+            </a>
+            <button
+              type="button"
+              disabled={frameBusy}
+              className={cn(
+                buttonVariants({
+                  size: "lg",
+                  className: "h-12 w-full text-base",
+                }),
+              )}
+              onClick={() =>
+                void downloadLastFrame({
+                  kind: "video",
+                  label: "finished video",
+                  url: videoUrl,
+                  downloadUrl,
+                })
+              }
+            >
+              {frameBusy ? "Saving the last frame…" : "Download last frame"}
+            </button>
+            {frameError && partials.length === 0 ? (
+              <p className="text-sm text-red-300" role="alert">
+                {frameError}
+              </p>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </main>
