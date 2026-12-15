@@ -19,11 +19,14 @@ export type TransformJob = {
   error?: string;
   partialSummary?: string;
   partials: PartialAsset[];
+  /** Watermarked clip playback URLs, index 0 = clip 1. */
+  clipUrls: (string | undefined)[];
   frames: Map<number, string>;
   signal: AbortSignal;
   touch: () => void;
   update: (message: string, percent: number) => void;
   addFrame: (index: number, filePath: string) => void;
+  addClip: (index: number, url: string) => void;
   complete: (videoId: string) => void;
   fail: (
     message: string,
@@ -73,6 +76,7 @@ export function createTransformJob(workDir: string): TransformJob {
     message: "Cropping both photos to the chosen area",
     percent: 8,
     partials: [],
+    clipUrls: [],
     frames: new Map(),
     signal: abort.signal,
     touch() {
@@ -85,6 +89,9 @@ export function createTransformJob(workDir: string): TransformJob {
     },
     addFrame(index, filePath) {
       job.frames.set(index, filePath);
+    },
+    addClip(index, url) {
+      job.clipUrls[index - 1] = url;
     },
     complete(videoId) {
       if (job.status !== "running") return;
@@ -145,6 +152,7 @@ export function jobSnapshot(job: TransformJob) {
     message: job.message,
     percent: job.percent,
     previews,
+    clips: job.clipUrls.map((url) => url ?? null),
     videoUrl: job.videoUrl,
     downloadUrl: job.downloadUrl,
     error: job.error,

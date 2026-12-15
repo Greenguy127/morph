@@ -9,6 +9,7 @@ import {
   waitForHealth,
 } from "@/lib/wake-server";
 import { CropPhoto } from "@/components/crop-photo";
+import { ScrubBar } from "@/components/scrub-bar";
 import {
   REGIONS,
   REGION_LABELS,
@@ -33,6 +34,7 @@ import {
   formatUsd,
 } from "@/lib/cost";
 import type { PartialAsset } from "@/lib/partials";
+import { buildTimeline } from "@/lib/scrubber";
 import {
   captureVideoLastFrame,
   lastFinishedStill,
@@ -98,6 +100,15 @@ type JobPayload = {
   error?: string;
   partialSummary?: string;
   partials?: PartialAsset[];
+  clips?: (string | null)[];
+};
+
+type ScrubModel = {
+  mode: "smooth" | "single" | "talk";
+  photo1: string;
+  photo2?: string;
+  keyframes: (string | null)[];
+  clips: (string | null)[];
 };
 
 type ShownPartial = PartialAsset & { previewUrl?: string };
@@ -179,7 +190,7 @@ export function MorphApp() {
   const [mode, setMode] = useState<MorphMode>(DEFAULT_MORPH_MODE);
   const [framing, setFraming] = useState<TalkFraming>("asis");
   const [smooth, setSmooth] = useState(true);
-  const [previews, setPreviews] = useState<string[]>([]);
+  const [scrub, setScrub] = useState<ScrubModel | null>(null);
   const previewBlobs = useRef<string[]>([]);
   const [partials, setPartials] = useState<ShownPartial[]>([]);
   const [partialSummary, setPartialSummary] = useState<string | null>(null);
@@ -297,7 +308,13 @@ export function MorphApp() {
     setDownloadUrl(null);
     for (const url of previewBlobs.current) URL.revokeObjectURL(url);
     previewBlobs.current = [];
-    setPreviews([]);
+    setScrub({
+      mode: talkRun ? "talk" : smooth ? "smooth" : "single",
+      photo1: first.previewUrl,
+      photo2: talkRun ? undefined : second?.previewUrl,
+      keyframes: [null, null, null, null],
+      clips: talkRun || !smooth ? [null] : [null, null, null, null, null],
+    });
     for (const url of partialBlobs.current) URL.revokeObjectURL(url);
     partialBlobs.current = [];
     setPartials([]);
@@ -380,33 +397,55 @@ export function MorphApp() {
         }
         const paths = data.previews ?? [];
         if (paths.length > seen) {
-          const next = [...previewBlobs.current];
-          for (const framePath of paths.slice(seen)) {
+          const next = previewBlobs.current.slice();
+          for (const [offset, framePath] of paths.slice(seen).entries()) {
             try {
               const image = await fetch(framePath, {
                 cache: "no-store",
                 headers: authHeaders,
               });
               if (!image.ok) continue;
-              next.push(URL.createObjectURL(await image.blob()));
+              next[seen + offset] = URL.createObjectURL(await image.blob());
             } catch {
               /* A preview is optional. The video still matters. */
             }
           }
           previewBlobs.current = next;
-          setPreviews(next);
+          setScrub((current) => {
+            if (!current) return current;
+            const keyframes = current.keyframes.slice();
+            next.forEach((url, index) => {
+              keyframes[index] = url;
+            });
+            return { ...current, keyframes };
+          });
           seen = paths.length;
         }
+        if (data.clips) {
+          const clipList = data.clips;
+          setScrub((current) => {
+            if (!current) return current;
+            const clips = current.clips.slice();
+            clipList.forEach((url, index) => {
+              if (url) clips[index] = url;
+            });
+            return { ...current, clips };
+          });
+        }
         if (data.status === "complete" && data.videoUrl && data.downloadUrl) {
+          const finished = data.videoUrl;
+          setScrub((current) => {
+            if (!current || current.mode === "smooth") return current;
+            const clips = current.clips.slice();
+            clips[0] = finished;
+            return { ...current, clips };
+          });
           setProgress(null);
-          setVideoUrl(data.videoUrl);
+          setVideoUrl(finished);
           setDownloadUrl(data.downloadUrl);
           return;
         }
         if (data.status === "error") {
-          for (const url of previewBlobs.current) URL.revokeObjectURL(url);
-          previewBlobs.current = [];
-          setPreviews([]);
           const shown = await loadPartialPreviews(
             data.partials ?? [],
             authHeaders,
@@ -498,6 +537,12 @@ export function MorphApp() {
         if (payload.type === "complete") {
           finished = true;
           setProgress(null);
+          setScrub((current) => {
+            if (!current || current.mode === "smooth") return current;
+            const clips = current.clips.slice();
+            clips[0] = payload.videoUrl;
+            return { ...current, clips };
+          });
           setVideoUrl(payload.videoUrl);
           setDownloadUrl(payload.downloadUrl);
           return;
@@ -1024,20 +1069,6 @@ export function MorphApp() {
         </>
       )}
 
-      {previews.length > 0 ? (
-        <div className="mt-5 grid grid-cols-4 gap-2">
-          {previews.map((src, index) => (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              key={src}
-              src={src}
-              alt={`In-between photo ${index + 1} of 4`}
-              className="aspect-square w-full border border-white object-cover"
-            />
-          ))}
-        </div>
-      ) : null}
-
       {progress ? (
         <div className="mt-5" aria-live="polite">
           <p className="text-sm text-white/80">{progress.message}</p>
@@ -1206,6 +1237,18 @@ export function MorphApp() {
             ) : null}
           </div>
         </div>
+      ) : null}
+      {scrub ? <div className="h-[42vh]" aria-hidden="true" /> : null}
+      {scrub ? (
+        <ScrubBar
+          timeline={buildTimeline({
+            mode: scrub.mode,
+            photo1: scrub.photo1,
+            photo2: scrub.photo2,
+            keyframes: scrub.keyframes,
+            clips: scrub.clips,
+          })}
+        />
       ) : null}
     </main>
   );

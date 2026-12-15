@@ -109,9 +109,9 @@ export type KeyframeRunOptions = {
   join?: typeof joinKeyframeClips;
   onProgress: (update: ProgressUpdate) => void;
   /** Called with 1..4 once each generated still is on disk. */
-  onKeyframe?: (index: number, filePath: string) => void;
+  onKeyframe?: (index: number, filePath: string) => void | Promise<void>;
   /** Called with 1..5 once each clip file is on disk. Not called for a clip that failed. */
-  onClip?: (index: number, filePath: string) => void;
+  onClip?: (index: number, filePath: string) => void | Promise<void>;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -179,7 +179,7 @@ export async function runKeyframePipeline(
     if (options.signal?.aborted) {
       throw new MorphError("aborted", "The transformation was cancelled.");
     }
-    options.onKeyframe?.(step, filePath);
+    await options.onKeyframe?.(step, filePath);
     previousUrl = await uploadJpeg(options.upload, filePath);
     frameUrls.push(previousUrl);
     framePaths.push(filePath);
@@ -211,7 +211,7 @@ export async function runKeyframePipeline(
     if (options.signal?.aborted) {
       throw new MorphError("aborted", "The transformation was cancelled.");
     }
-    options.onClip?.(step, filePath);
+    await options.onClip?.(step, filePath);
     clipPaths.push(filePath);
   }
 

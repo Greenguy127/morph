@@ -190,7 +190,9 @@ describe("runKeyframePipeline", () => {
           await writeFile(outputPath, "joined");
         },
         onProgress: (update) => messages.push(update.message),
-        onKeyframe: (index) => previews.push(index),
+        onKeyframe: (index) => {
+          previews.push(index);
+        },
       });
       assert.equal(output, path.join(directory, "joined.mp4"));
       assert.equal(images.inputs.length, 4);
@@ -333,7 +335,9 @@ describe("runKeyframePipeline", () => {
               await writeFile(dest, "bytes");
             },
             onProgress() {},
-            onKeyframe: (index) => stills.push(index),
+            onKeyframe: (index) => {
+              stills.push(index);
+            },
           }),
         (error: unknown) => {
           assert.ok(error instanceof MorphError);
@@ -384,7 +388,9 @@ describe("runKeyframePipeline", () => {
               await writeFile(dest, "bytes");
             },
             onProgress() {},
-            onClip: (index) => clips.push(index),
+            onClip: (index) => {
+              clips.push(index);
+            },
           }),
         (error: unknown) => {
           assert.ok(error instanceof MorphError);

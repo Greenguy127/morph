@@ -88,8 +88,8 @@ export type TransformDeps = {
     workDir: string;
     signal: AbortSignal;
     onProgress: (update: ProgressUpdate) => void;
-    onKeyframe: (index: number, filePath: string) => void;
-    onClip: (index: number, filePath: string) => void;
+    onKeyframe: (index: number, filePath: string) => void | Promise<void>;
+    onClip: (index: number, filePath: string) => void | Promise<void>;
   }) => Promise<string>;
   /** Reserves the on-disk slot for the finished video. */
   reserve: () => Promise<{
@@ -469,6 +469,8 @@ async function startKeyframeJob(options: {
     let slot: Awaited<ReturnType<TransformDeps["reserve"]>> | undefined;
     const keyframePaths: string[] = [];
     const clipPaths: string[] = [];
+    const readyClipUrls: (string | undefined)[] = [];
+    const markedKeyframes = new Set<number>();
     let startPath = "";
     try {
       job.update("Cropping both photos to the chosen area", 10);
@@ -493,12 +495,29 @@ async function startKeyframeJob(options: {
         workDir: directory,
         signal: job.signal,
         onProgress: (update) => job.update(update.message, update.percent),
-        onKeyframe: (index, filePath) => {
+        onKeyframe: async (index, filePath) => {
           keyframePaths[index - 1] = filePath;
-          job.addFrame(index, filePath);
+          if (!deps.watermarkImage) {
+            job.addFrame(index, filePath);
+            return;
+          }
+          const marked = path.join(directory, `kf-${index}-marked.jpg`);
+          await deps.watermarkImage(filePath, marked);
+          job.addFrame(index, marked);
+          markedKeyframes.add(index);
         },
-        onClip: (index, filePath) => {
+        onClip: async (index, filePath) => {
           clipPaths[index - 1] = filePath;
+          try {
+            const slot = await deps.reserve();
+            await deps.watermark(filePath, slot.partPath);
+            await slot.commit();
+            const url = `/api/videos/${slot.id}`;
+            readyClipUrls[index - 1] = url;
+            job.addClip(index, url);
+          } catch {
+            /* The raw clip stays for a later mark. The provider is not called again. */
+          }
         },
       });
       if (job.signal.aborted || job.status !== "running") return;
@@ -543,6 +562,8 @@ async function startKeyframeJob(options: {
             startPath,
             keyframes: finishedKeyframes,
             clips: finishedClips,
+            readyClipUrls,
+            markedKeyframes,
             addFrame: (index, filePath) => job.addFrame(index, filePath),
           });
         } catch {
@@ -583,9 +604,13 @@ async function saveFinishedParts(options: {
   startPath: string;
   keyframes: string[];
   clips: string[];
+  readyClipUrls?: (string | undefined)[];
+  markedKeyframes?: Set<number>;
   addFrame: (index: number, filePath: string) => void;
 }): Promise<PartialAsset[]> {
   const { deps, clips, keyframes, startPath, directory, jobId, addFrame } = options;
+  const readyClipUrls = options.readyClipUrls ?? [];
+  const markedKeyframes = options.markedKeyframes ?? new Set<number>();
   const assets: PartialAsset[] = [];
 
   if (clips.length >= 2 && deps.join && startPath) {
@@ -623,6 +648,17 @@ async function saveFinishedParts(options: {
   for (let index = 0; index < clips.length; index += 1) {
     const source = clips[index];
     if (!source) continue;
+    const ready = readyClipUrls[index];
+    if (ready) {
+      assets.push({
+        kind: "video",
+        label: `Clip ${index + 1} of ${KEYFRAME_CLIP_COUNT}`,
+        url: ready,
+        downloadUrl: `${ready}?download=1`,
+      });
+      await rm(source, { force: true }).catch(() => undefined);
+      continue;
+    }
     try {
       const slot = await deps.reserve();
       try {
@@ -649,6 +685,16 @@ async function saveFinishedParts(options: {
     for (let index = 0; index < keyframes.length; index += 1) {
       const source = keyframes[index];
       if (!source) continue;
+      if (markedKeyframes.has(index + 1)) {
+        assets.push({
+          kind: "image",
+          label: `Keyframe ${index + 1} of ${KEYFRAME_INBETWEEN_COUNT}`,
+          url: `/api/transform/jobs/${jobId}/frame/${index + 1}`,
+          downloadUrl: `/api/transform/jobs/${jobId}/frame/${index + 1}`,
+        });
+        await rm(source, { force: true }).catch(() => undefined);
+        continue;
+      }
       const marked = path.join(directory, `kf-${index + 1}-marked.jpg`);
       try {
         await deps.watermarkImage(source, marked);

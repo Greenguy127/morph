@@ -492,12 +492,12 @@ describe("talk only mode", () => {
         for (let index = 1; index <= 4; index += 1) {
           const file = path.join(workDir, `kf-${index}.jpg`);
           await writeFile(file, `kf-${index}`);
-          onKeyframe(index, file);
+          await onKeyframe(index, file);
         }
         for (let index = 1; index <= 2; index += 1) {
           const file = path.join(workDir, `clip-${index}.mp4`);
           await writeFile(file, `clip-${index}`);
-          onClip(index, file);
+          await onClip(index, file);
         }
         throw safetyError({ type: "clip", index: 3, total: 5 });
       },
@@ -549,7 +549,7 @@ describe("talk only mode", () => {
     );
     assert.equal(joined.length, 1);
     assert.equal(joined[0], "2:3");
-    assert.deepEqual(fake.watermarked, ["joined-partial", "clip-1", "clip-2"]);
+    assert.deepEqual(fake.watermarked, ["clip-1", "clip-2", "joined-partial"]);
     assert.deepEqual(stills, ["kf-1", "kf-2", "kf-3", "kf-4"]);
     assert.equal(runs, 1);
     assert.equal(job?.frames.get(1)?.endsWith("kf-1-marked.jpg"), true);
