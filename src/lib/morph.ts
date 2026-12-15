@@ -1,7 +1,9 @@
 import {
   MorphError,
   mapProviderError,
+  safetyStageLabel,
   type MorphErrorKind,
+  type SafetyStage,
 } from "@/lib/errors";
 import type { Region } from "@/lib/regions";
 import { voicePromptSuffix, type VoiceLine } from "@/lib/voice-line";
@@ -276,7 +278,13 @@ export async function runMorph(options: {
       options.voice ?? null,
     );
   }
-  const { requestId } = await options.gateway.submit(input);
+  const stage: SafetyStage = talk ? { type: "talk" } : { type: "video" };
+  let requestId = "";
+  try {
+    requestId = (await options.gateway.submit(input)).requestId;
+  } catch (error) {
+    throw mapProviderError(error, stage);
+  }
 
   const started = now();
 
@@ -285,7 +293,7 @@ export async function runMorph(options: {
     message: string,
   ): Promise<never> => {
     await cancelQuietly(options.gateway, requestId);
-    throw new MorphError(kind, message);
+    throw new MorphError(kind, message, safetyStageLabel(stage));
   };
 
   while (true) {
@@ -303,7 +311,7 @@ export async function runMorph(options: {
     try {
       snapshot = await options.gateway.status(requestId);
     } catch (error) {
-      throw mapProviderError(error);
+      throw mapProviderError(error, stage);
     }
 
     if (snapshot.status === "COMPLETED") break;
@@ -337,7 +345,7 @@ export async function runMorph(options: {
   try {
     videoUrl = (await options.gateway.result(requestId)).videoUrl;
   } catch (error) {
-    throw mapProviderError(error);
+    throw mapProviderError(error, stage);
   }
 
   if (!videoUrl) {

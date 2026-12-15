@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { disposeTransformJobsForTests, getTransformJob } from "@/lib/jobs";
-import { MorphError } from "@/lib/errors";
+import { MorphError, safetyError } from "@/lib/errors";
 import sharp from "sharp";
 import { handleTransform, type TransformDeps } from "./handler";
 
@@ -141,10 +141,7 @@ describe("handleTransform", () => {
   it("does not save a video when the safety filter blocks it", async () => {
     const fake = deps({
       async run() {
-        throw new MorphError(
-          "safety",
-          "This transformation was blocked by the safety filter. Try different photos.",
-        );
+        throw safetyError({ type: "video" });
       },
     });
     const response = await handleTransform(
@@ -153,7 +150,11 @@ describe("handleTransform", () => {
     );
     const payload = await events(response);
     const error = payload.find((item) => item.type === "error");
-    assert.match(String(error?.message), /safety filter/);
+    assert.equal(
+      error?.message,
+      "Blocked by the video safety filter. Try different photos.",
+    );
+    assert.equal(error?.partials, undefined);
     assert.equal(fake.saved.length, 0);
     assert.equal(fake.watermarked.length, 0);
   });
@@ -270,7 +271,10 @@ describe("handleTransform", () => {
       fake,
     );
     assert.equal(response.status, 400);
-    assert.match(((await response.json()) as { error: string }).error, /Voice lines can't include/);
+    assert.equal(
+      ((await response.json()) as { error: string }).error,
+      "The voice line was blocked by moderation. Try different wording.",
+    );
     assert.equal(runs, 0);
   });
 
@@ -380,7 +384,10 @@ describe("talk only mode", () => {
       fake,
     );
     assert.equal(response.status, 400);
-    assert.match(((await response.json()) as { error: string }).error, /Voice lines can't include/);
+    assert.equal(
+      ((await response.json()) as { error: string }).error,
+      "The voice line was blocked by moderation. Try different wording.",
+    );
     assert.equal(runs, 0);
   });
 
@@ -469,5 +476,82 @@ describe("talk only mode", () => {
       /smooth keyframes/,
     );
     assert.equal(ran, false);
+  });
+
+  it("offers watermarked keyframes and clips when a later clip is blocked", async () => {
+    const joined: string[] = [];
+    const stills: string[] = [];
+    let runs = 0;
+    const fake = deps({
+      async run() {
+        runs += 1;
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+      async runKeyframes({ workDir, onKeyframe, onClip }) {
+        runs += 1;
+        for (let index = 1; index <= 4; index += 1) {
+          const file = path.join(workDir, `kf-${index}.jpg`);
+          await writeFile(file, `kf-${index}`);
+          onKeyframe(index, file);
+        }
+        for (let index = 1; index <= 2; index += 1) {
+          const file = path.join(workDir, `clip-${index}.mp4`);
+          await writeFile(file, `clip-${index}`);
+          onClip(index, file);
+        }
+        throw safetyError({ type: "clip", index: 3, total: 5 });
+      },
+      async watermarkImage(inputPath, outputPath) {
+        stills.push((await readFile(inputPath)).toString());
+        await writeFile(outputPath, "marked-still");
+      },
+      async join({ clips, boundaries, outputPath }) {
+        joined.push(`${clips.length}:${boundaries.length}`);
+        await writeFile(outputPath, "joined-partial");
+      },
+    });
+    const response = await handleTransform(
+      request({
+        image1: await photo("a.jpg"),
+        image2: await photo("b.jpg"),
+        region: "torso",
+        keyframes: "1",
+      }),
+      fake,
+    );
+    assert.equal(response.status, 202);
+    const { jobId } = (await response.json()) as { jobId: string };
+    let job = getTransformJob(jobId);
+    for (let attempt = 0; attempt < 50 && job?.status === "running"; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      job = getTransformJob(jobId);
+    }
+    assert.equal(job?.status, "error");
+    assert.equal(
+      job?.error,
+      "Blocked by the video safety filter (clip 3 of 5). Try different photos.",
+    );
+    assert.equal(
+      job?.partialSummary,
+      "Blocked at clip 3 of 5. 2 clips and 4 keyframes finished:",
+    );
+    assert.deepEqual(
+      job?.partials.map((item) => item.label),
+      [
+        "Download what finished",
+        "Clip 1 of 5",
+        "Clip 2 of 5",
+        "Keyframe 1 of 4",
+        "Keyframe 2 of 4",
+        "Keyframe 3 of 4",
+        "Keyframe 4 of 4",
+      ],
+    );
+    assert.equal(joined.length, 1);
+    assert.equal(joined[0], "2:3");
+    assert.deepEqual(fake.watermarked, ["joined-partial", "clip-1", "clip-2"]);
+    assert.deepEqual(stills, ["kf-1", "kf-2", "kf-3", "kf-4"]);
+    assert.equal(runs, 1);
+    assert.equal(job?.frames.get(1)?.endsWith("kf-1-marked.jpg"), true);
   });
 });

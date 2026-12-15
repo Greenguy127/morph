@@ -32,6 +32,7 @@ import {
   estimateTransformUsd,
   formatUsd,
 } from "@/lib/cost";
+import type { PartialAsset } from "@/lib/partials";
 import {
   DEFAULT_VOICE,
   VOICE_LINE_LIMITS,
@@ -90,7 +91,55 @@ type JobPayload = {
   videoUrl?: string;
   downloadUrl?: string;
   error?: string;
+  partialSummary?: string;
+  partials?: PartialAsset[];
 };
+
+type ShownPartial = PartialAsset & { previewUrl?: string };
+
+async function loadPartialPreviews(
+  assets: PartialAsset[],
+  headers: { "X-Morph-Passcode": string } | undefined,
+  blobs: { current: string[] },
+): Promise<ShownPartial[]> {
+  const shown: ShownPartial[] = [];
+  for (const asset of assets) {
+    if (asset.kind !== "image") {
+      shown.push(asset);
+      continue;
+    }
+    try {
+      const response = await fetch(asset.url, { cache: "no-store", headers });
+      if (!response.ok) {
+        shown.push(asset);
+        continue;
+      }
+      const previewUrl = URL.createObjectURL(await response.blob());
+      blobs.current.push(previewUrl);
+      shown.push({ ...asset, previewUrl });
+    } catch {
+      shown.push(asset);
+    }
+  }
+  return shown;
+}
+
+async function savePartial(
+  asset: PartialAsset,
+  passcode: string | null,
+) {
+  const response = await fetch(asset.downloadUrl, {
+    cache: "no-store",
+    headers: passcode ? { "X-Morph-Passcode": passcode } : undefined,
+  });
+  if (!response.ok) return;
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = `${asset.label.replace(/\s+/g, "-").toLowerCase()}.jpg`;
+  link.click();
+  URL.revokeObjectURL(objectUrl);
+}
 
 function takeEvents(buffer: string, onEvent: (payload: SsePayload) => void) {
   const chunks = buffer.split("\n\n");
@@ -127,6 +176,9 @@ export function MorphApp() {
   const [smooth, setSmooth] = useState(true);
   const [previews, setPreviews] = useState<string[]>([]);
   const previewBlobs = useRef<string[]>([]);
+  const [partials, setPartials] = useState<ShownPartial[]>([]);
+  const [partialSummary, setPartialSummary] = useState<string | null>(null);
+  const partialBlobs = useRef<string[]>([]);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -162,6 +214,7 @@ export function MorphApp() {
         URL.revokeObjectURL(latest.current.second.previewUrl);
       }
       for (const url of previewBlobs.current) URL.revokeObjectURL(url);
+      for (const url of partialBlobs.current) URL.revokeObjectURL(url);
     };
   }, []);
 
@@ -238,6 +291,10 @@ export function MorphApp() {
     for (const url of previewBlobs.current) URL.revokeObjectURL(url);
     previewBlobs.current = [];
     setPreviews([]);
+    for (const url of partialBlobs.current) URL.revokeObjectURL(url);
+    partialBlobs.current = [];
+    setPartials([]);
+    setPartialSummary(null);
     setProgress({ message: "Waking up the server…", percent: 4 });
 
     const post = () => {
@@ -339,6 +396,16 @@ export function MorphApp() {
           return;
         }
         if (data.status === "error") {
+          for (const url of previewBlobs.current) URL.revokeObjectURL(url);
+          previewBlobs.current = [];
+          setPreviews([]);
+          const shown = await loadPartialPreviews(
+            data.partials ?? [],
+            authHeaders,
+            partialBlobs,
+          );
+          setPartials(shown);
+          setPartialSummary(data.partialSummary ?? null);
           setProgress(null);
           setError(
             data.error || "The transformation failed. Try again in a moment.",
@@ -961,9 +1028,83 @@ export function MorphApp() {
       ) : null}
 
       {error ? (
-        <p className="mt-4 text-sm text-red-300" role="alert">
-          {error}
-        </p>
+        <div className="mt-4">
+          <p className="text-sm text-red-300" role="alert">
+            {error}
+          </p>
+          {partialSummary ? (
+            <p className="mt-3 text-sm text-white/80">{partialSummary}</p>
+          ) : null}
+          {partials.length > 0 ? (
+            <div className="mt-3 flex flex-col gap-3">
+              {partials.some((item) => item.kind === "image") ? (
+                <div className="grid grid-cols-4 gap-2">
+                  {partials
+                    .filter((item) => item.kind === "image")
+                    .map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => void savePartial(item, passcode)}
+                        className="text-left"
+                      >
+                        {item.previewUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={item.previewUrl}
+                            alt={item.label}
+                            className="aspect-square w-full border border-white object-cover"
+                          />
+                        ) : null}
+                        <span className="mt-1 block text-xs text-white/70">
+                          {item.label}
+                        </span>
+                      </button>
+                    ))}
+                </div>
+              ) : null}
+              {partials
+                .filter(
+                  (item) => item.kind === "video" && item.label.startsWith("Clip "),
+                )
+                .map((item) => (
+                  <div key={item.label}>
+                    <video
+                      src={item.url}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full border border-white bg-black"
+                    />
+                    <a
+                      className="mt-1 block text-sm text-white underline"
+                      href={item.downloadUrl}
+                      download
+                    >
+                      {item.label}
+                    </a>
+                  </div>
+                ))}
+              {partials
+                .filter((item) => item.label === "Download what finished")
+                .map((item) => (
+                  <a
+                    key={item.label}
+                    className={cn(
+                      buttonVariants({
+                        size: "lg",
+                        className: "h-12 w-full text-base",
+                      }),
+                    )}
+                    href={item.downloadUrl}
+                    download
+                  >
+                    Download what finished
+                  </a>
+                ))}
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       {videoUrl && downloadUrl ? (

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CREDITS_MESSAGE, mapProviderError, safeReason, toClientMessage } from "./errors";
+import {
+  CREDITS_MESSAGE,
+  logFailure,
+  mapProviderError,
+  safeReason,
+  safetyError,
+  toClientMessage,
+} from "./errors";
 
 class FakeApiError extends Error {
   readonly status: number;
@@ -35,7 +42,60 @@ describe("error messages", () => {
     const blocked = new FakeApiError("Unprocessable Entity", 422, {
       detail: "content_policy_violation",
     });
-    assert.match(toClientMessage(blocked), /safety filter/);
+    assert.equal(
+      toClientMessage(blocked),
+      "Blocked by the safety filter during this step. Try different photos.",
+    );
+    const keyframe = mapProviderError(blocked, {
+      type: "keyframe",
+      index: 2,
+      total: 4,
+    });
+    assert.equal(keyframe.kind, "safety");
+    assert.equal(keyframe.stage, "keyframe 2/4");
+    assert.equal(
+      keyframe.message,
+      "Blocked by the image safety filter while making keyframe 2 of 4. Try turning Smooth off or using different photos.",
+    );
+    const clip = safetyError({ type: "clip", index: 3, total: 5 });
+    assert.equal(clip.stage, "clip 3/5");
+    assert.equal(
+      clip.message,
+      "Blocked by the video safety filter (clip 3 of 5). Try different photos.",
+    );
+    assert.equal(
+      safetyError({ type: "video" }).message,
+      "Blocked by the video safety filter. Try different photos.",
+    );
+    assert.equal(
+      safetyError({ type: "voice" }).message,
+      "The voice line was blocked by moderation. Try different wording.",
+    );
+    assert.equal(safetyError({ type: "voice" }).stage, "voice");
+  });
+
+  it("logs the safety stage and leaves out secrets and links", () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = (line?: unknown) => {
+      lines.push(String(line));
+    };
+    process.env.FAL_KEY = "test-secret-key-value";
+    try {
+      logFailure(safetyError({ type: "keyframe", index: 2, total: 4 }));
+      logFailure(
+        new FakeApiError("Bad", 500, {
+          detail: "see https://v3.fal.media/files/photo.jpg and test-secret-key-value",
+        }),
+      );
+    } finally {
+      console.error = original;
+      delete process.env.FAL_KEY;
+    }
+    assert.match(lines[0] ?? "", /^morph failed: stage=keyframe 2\/4 safety /);
+    assert.doesNotMatch(lines[0] ?? "", /https?:|test-secret-key-value/);
+    assert.match(lines[1] ?? "", /morph failed:/);
+    assert.doesNotMatch(lines[1] ?? "", /https?:\/\/|test-secret-key-value|fal\.media/);
   });
 
   it("shows a short reason for other unmapped provider errors", () => {

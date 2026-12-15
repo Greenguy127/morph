@@ -8,13 +8,28 @@ export type MorphErrorKind =
   | "watermark"
   | "result";
 
+/**
+ * Which step a safety block happened on. The label is what the server log
+ * prints after `stage=`. It never includes photo bytes, prompts, or secrets.
+ */
+export type SafetyStage =
+  | { type: "keyframe"; index: number; total: number }
+  | { type: "clip"; index: number; total: number }
+  | { type: "video" }
+  | { type: "talk" }
+  | { type: "voice" }
+  | { type: "other"; name: string };
+
 export class MorphError extends Error {
   readonly kind: MorphErrorKind;
+  /** Log label such as `keyframe 2/4`. Set on safety blocks. */
+  readonly stage?: string;
 
-  constructor(kind: MorphErrorKind, message: string) {
+  constructor(kind: MorphErrorKind, message: string, stage?: string) {
     super(message);
     this.name = "MorphError";
     this.kind = kind;
+    this.stage = stage;
   }
 }
 
@@ -139,13 +154,53 @@ function unmappedMessage(error: unknown): string {
   return reason ? `${GENERIC_FAILURE} Reason: ${reason}` : `${GENERIC_FAILURE} Try again later.`;
 }
 
-export function mapProviderError(error: unknown): MorphError {
+export const VOICE_BLOCKED_MESSAGE =
+  "The voice line was blocked by moderation. Try different wording.";
+
+/** Plain text for the screen. The stage is the only thing that changes. */
+export function safetyMessage(stage: SafetyStage): string {
+  switch (stage.type) {
+    case "keyframe":
+      return `Blocked by the image safety filter while making keyframe ${stage.index} of ${stage.total}. Try turning Smooth off or using different photos.`;
+    case "clip":
+      return `Blocked by the video safety filter (clip ${stage.index} of ${stage.total}). Try different photos.`;
+    case "video":
+      return "Blocked by the video safety filter. Try different photos.";
+    case "talk":
+      return "Blocked by the video safety filter during Talk only. Try different photos.";
+    case "voice":
+      return VOICE_BLOCKED_MESSAGE;
+    case "other":
+      return `Blocked by the safety filter during ${stage.name}. Try different photos.`;
+  }
+}
+
+/** Short label for the log: `keyframe 2/4`, `clip 3/5`, `video`, `talk`, `voice`. */
+export function safetyStageLabel(stage: SafetyStage): string {
+  switch (stage.type) {
+    case "keyframe":
+      return `keyframe ${stage.index}/${stage.total}`;
+    case "clip":
+      return `clip ${stage.index}/${stage.total}`;
+    case "video":
+      return "video";
+    case "talk":
+      return "talk";
+    case "voice":
+      return "voice";
+    case "other":
+      return stage.name;
+  }
+}
+
+export function safetyError(stage: SafetyStage): MorphError {
+  return new MorphError("safety", safetyMessage(stage), safetyStageLabel(stage));
+}
+
+export function mapProviderError(error: unknown, stage?: SafetyStage): MorphError {
   if (error instanceof MorphError) return error;
   if (isSafetyBlock(error)) {
-    return new MorphError(
-      "safety",
-      "This transformation was blocked by the safety filter. Try different photos.",
-    );
+    return safetyError(stage ?? { type: "other", name: "this step" });
   }
   if (isCreditsBlock(error)) {
     return new MorphError("credits", CREDITS_MESSAGE);
@@ -156,15 +211,27 @@ export function mapProviderError(error: unknown): MorphError {
 export function toClientMessage(error: unknown): string {
   if (error instanceof MorphError) return error.message;
   if (isSafetyBlock(error)) {
-    return "This transformation was blocked by the safety filter. Try different photos.";
+    return safetyMessage({ type: "other", name: "this step" });
   }
   if (isCreditsBlock(error)) return CREDITS_MESSAGE;
   return unmappedMessage(error);
 }
 
-export function logFailure(error: unknown) {
+function logBody(error: unknown): string {
   const secret = process.env.FAL_KEY?.trim();
-  let text = errorText(error);
+  let text = error instanceof MorphError ? `${error.name} ${error.message}` : errorText(error);
   if (secret) text = text.split(secret).join("[redacted]");
-  console.error("morph failed:", text.slice(0, 600));
+  return redactSecrets(text)
+    .replace(/data:[^\s]+/gi, "[data]")
+    .replace(/https?:\/\/\S+/gi, "[url]");
+}
+
+export function logFailure(error: unknown) {
+  const stage = error instanceof MorphError ? error.stage : undefined;
+  const kind = error instanceof MorphError ? error.kind : "";
+  const text = logBody(error);
+  const line = stage
+    ? `morph failed: stage=${stage}${kind ? ` ${kind}` : ""} ${text}`
+    : `morph failed: ${text}`;
+  console.error(line.slice(0, 600));
 }

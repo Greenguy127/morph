@@ -1,6 +1,12 @@
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { MorphError, mapProviderError, type MorphErrorKind } from "@/lib/errors";
+import {
+  MorphError,
+  mapProviderError,
+  safetyStageLabel,
+  type MorphErrorKind,
+  type SafetyStage,
+} from "@/lib/errors";
 import type { Region } from "@/lib/regions";
 import {
   buildKeyframeClipInput,
@@ -59,11 +65,12 @@ async function waitForQueue(options: {
   pollMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  stage: SafetyStage;
 }): Promise<void> {
   const started = options.now();
   const stop = async (kind: MorphErrorKind, message: string): Promise<never> => {
     await cancelQuietly(options.cancel);
-    throw new MorphError(kind, message);
+    throw new MorphError(kind, message, safetyStageLabel(options.stage));
   };
   while (true) {
     if (options.signal?.aborted) {
@@ -80,7 +87,7 @@ async function waitForQueue(options: {
       snapshot = await options.status();
     } catch (error) {
       await cancelQuietly(options.cancel);
-      throw mapProviderError(error);
+      throw mapProviderError(error, options.stage);
     }
     if (snapshot.status === "COMPLETED") return;
     if (options.signal?.aborted) {
@@ -103,6 +110,8 @@ export type KeyframeRunOptions = {
   onProgress: (update: ProgressUpdate) => void;
   /** Called with 1..4 once each generated still is on disk. */
   onKeyframe?: (index: number, filePath: string) => void;
+  /** Called with 1..5 once each clip file is on disk. Not called for a clip that failed. */
+  onClip?: (index: number, filePath: string) => void;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -159,7 +168,7 @@ export async function runKeyframePipeline(
       fraction: KEYFRAME_FRACTIONS[index],
       region: options.region,
     });
-    const imageUrl = await runImage(options, input, {
+    const imageUrl = await runImage(options, input, step, {
       pause,
       now,
       pollMs,
@@ -191,7 +200,7 @@ export async function runKeyframePipeline(
       frameUrls[index + 1],
       options.region,
     );
-    const videoUrl = await runClip(options, input, {
+    const videoUrl = await runClip(options, input, step, {
       pause,
       now,
       pollMs,
@@ -202,6 +211,7 @@ export async function runKeyframePipeline(
     if (options.signal?.aborted) {
       throw new MorphError("aborted", "The transformation was cancelled.");
     }
+    options.onClip?.(step, filePath);
     clipPaths.push(filePath);
   }
 
@@ -220,6 +230,7 @@ export async function runKeyframePipeline(
 async function runImage(
   options: KeyframeRunOptions,
   input: ImageEditInput,
+  step: number,
   clock: {
     pause: (ms: number) => Promise<void>;
     now: () => number;
@@ -227,11 +238,16 @@ async function runImage(
     timeoutMs: number;
   },
 ): Promise<string> {
+  const stage: SafetyStage = {
+    type: "keyframe",
+    index: step,
+    total: KEYFRAME_INBETWEEN_COUNT,
+  };
   let requestId = "";
   try {
     requestId = (await options.images.submitImage(input)).requestId;
   } catch (error) {
-    throw mapProviderError(error);
+    throw mapProviderError(error, stage);
   }
   await waitForQueue({
     status: () => options.images.imageStatus(requestId),
@@ -241,6 +257,7 @@ async function runImage(
     pollMs: clock.pollMs,
     sleep: clock.pause,
     now: clock.now,
+    stage,
   });
   try {
     const imageUrl = (await options.images.imageResult(requestId)).imageUrl;
@@ -252,13 +269,14 @@ async function runImage(
     }
     return imageUrl;
   } catch (error) {
-    throw mapProviderError(error);
+    throw mapProviderError(error, stage);
   }
 }
 
 async function runClip(
   options: KeyframeRunOptions,
   input: MorphInput,
+  step: number,
   clock: {
     pause: (ms: number) => Promise<void>;
     now: () => number;
@@ -266,11 +284,16 @@ async function runClip(
     timeoutMs: number;
   },
 ): Promise<string> {
+  const stage: SafetyStage = {
+    type: "clip",
+    index: step,
+    total: KEYFRAME_CLIP_COUNT,
+  };
   let requestId = "";
   try {
     requestId = (await options.video.submit(input)).requestId;
   } catch (error) {
-    throw mapProviderError(error);
+    throw mapProviderError(error, stage);
   }
   await waitForQueue({
     status: () => options.video.status(requestId),
@@ -280,6 +303,7 @@ async function runClip(
     pollMs: clock.pollMs,
     sleep: clock.pause,
     now: clock.now,
+    stage,
   });
   try {
     const videoUrl = (await options.video.result(requestId)).videoUrl;
@@ -291,6 +315,6 @@ async function runClip(
     }
     return videoUrl;
   } catch (error) {
-    throw mapProviderError(error);
+    throw mapProviderError(error, stage);
   }
 }

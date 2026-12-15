@@ -6,7 +6,7 @@ import { runMorph } from "@/lib/morph";
 import { passcodeOk } from "@/lib/passcode";
 import { downloadProviderFile, downloadProviderVideo } from "@/lib/provider-video";
 import { reserveVideo } from "@/lib/video-store";
-import { burnAiWatermarkFile } from "@/lib/watermark";
+import { burnAiWatermarkFile, burnAiWatermarkImage } from "@/lib/watermark";
 import { handleTransform } from "./handler";
 
 export const maxDuration = 800;
@@ -32,6 +32,8 @@ export async function POST(request: Request) {
     },
     download: downloadProviderVideo,
     watermark: burnAiWatermarkFile,
+    watermarkImage: burnAiWatermarkImage,
+    join: joinKeyframeClips,
     reserve: reserveVideo,
   });
 }

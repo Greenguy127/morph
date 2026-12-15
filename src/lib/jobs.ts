@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import type { PartialAsset } from "@/lib/partials";
 
 /** A phone can lock its screen during a long run. Cancel only after a long silence. */
 const STALE_MS = 10 * 60 * 1000;
@@ -16,13 +17,18 @@ export type TransformJob = {
   videoUrl?: string;
   downloadUrl?: string;
   error?: string;
+  partialSummary?: string;
+  partials: PartialAsset[];
   frames: Map<number, string>;
   signal: AbortSignal;
   touch: () => void;
   update: (message: string, percent: number) => void;
   addFrame: (index: number, filePath: string) => void;
   complete: (videoId: string) => void;
-  fail: (message: string) => void;
+  fail: (
+    message: string,
+    extras?: { summary?: string; partials?: PartialAsset[]; keepFiles?: boolean },
+  ) => void;
 };
 
 type Entry = {
@@ -66,6 +72,7 @@ export function createTransformJob(workDir: string): TransformJob {
     status: "running",
     message: "Cropping both photos to the chosen area",
     percent: 8,
+    partials: [],
     frames: new Map(),
     signal: abort.signal,
     touch() {
@@ -89,15 +96,19 @@ export function createTransformJob(workDir: string): TransformJob {
       entry.doneAt = Date.now();
       clearTimer(entry);
     },
-    fail(message) {
+    fail(message, extras) {
       if (job.status !== "running") return;
       job.status = "error";
       job.error = message;
       job.message = message;
+      job.partialSummary = extras?.summary;
+      job.partials = extras?.partials ?? [];
       entry.doneAt = Date.now();
       clearTimer(entry);
       abort.abort();
-      void rm(workDir, { recursive: true, force: true });
+      if (!extras?.keepFiles) {
+        void rm(workDir, { recursive: true, force: true });
+      }
     },
   };
   entry.job = job;
@@ -137,6 +148,8 @@ export function jobSnapshot(job: TransformJob) {
     videoUrl: job.videoUrl,
     downloadUrl: job.downloadUrl,
     error: job.error,
+    partialSummary: job.partialSummary,
+    partials: job.partials,
   };
 }
 

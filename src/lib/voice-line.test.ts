@@ -92,7 +92,9 @@ describe("voice line moderation", () => {
   });
 
   it("has a clear blocked message", () => {
-    assert.match(VOICE_LINE_BLOCKED_MESSAGE, /sexual content, slurs or hate, threats/);
-    assert.match(VOICE_LINE_BLOCKED_MESSAGE, /public figure/);
+    assert.equal(
+      VOICE_LINE_BLOCKED_MESSAGE,
+      "The voice line was blocked by moderation. Try different wording.",
+    );
   });
 });

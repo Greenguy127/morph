@@ -218,10 +218,42 @@ describe("runMorph", () => {
             },
           }),
         }),
-      (error: unknown) => {
+        (error: unknown) => {
         assert.ok(error instanceof MorphError);
         assert.equal(error.kind, "safety");
-        assert.match(error.message, /safety filter/);
+        assert.equal(error.stage, "video");
+        assert.equal(
+          error.message,
+          "Blocked by the video safety filter. Try different photos.",
+        );
+        return true;
+      },
+    );
+  });
+
+  it("names Talk only when the video safety filter blocks that clip", async () => {
+    await assert.rejects(
+      () =>
+        runMorph({
+          mode: "talk",
+          region: "face",
+          start: new Blob(["a"]),
+          voice: { text: "Hello", voice: "auto" },
+          hasKey: () => true,
+          onProgress() {},
+          gateway: gateway({
+            async status() {
+              throw new Error("content policy violation");
+            },
+          }),
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof MorphError);
+        assert.equal(error.stage, "talk");
+        assert.equal(
+          error.message,
+          "Blocked by the video safety filter during Talk only. Try different photos.",
+        );
         return true;
       },
     );

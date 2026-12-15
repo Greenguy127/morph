@@ -5,6 +5,7 @@ import {
   ImagePrepareError,
   MorphError,
   logFailure,
+  safetyError,
   toClientMessage,
 } from "@/lib/errors";
 import {
@@ -31,12 +32,14 @@ import {
   voiceLineLength,
   voiceLineLimit,
 } from "@/lib/voice-line";
-import {
-  VOICE_LINE_BLOCKED_MESSAGE,
-  checkVoiceLine,
-} from "@/lib/voice-moderation";
+import { checkVoiceLine } from "@/lib/voice-moderation";
 import { isRegion, parseCrop, presetCrop, type Region } from "@/lib/regions";
 import { createTransformJob } from "@/lib/jobs";
+import { describePartials, type PartialAsset } from "@/lib/partials";
+import {
+  KEYFRAME_CLIP_COUNT,
+  KEYFRAME_INBETWEEN_COUNT,
+} from "@/lib/keyframe-plan";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -61,6 +64,19 @@ export type TransformDeps = {
     outputPath: string,
     signal?: AbortSignal,
   ) => Promise<void>;
+  /** Burns the same AI mark onto one finished keyframe still. */
+  watermarkImage?: (
+    inputPath: string,
+    outputPath: string,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  /** Joins consecutive finished clips. Same function as a full smooth video. */
+  join?: (args: {
+    clips: string[];
+    boundaries: string[];
+    outputPath: string;
+    signal?: AbortSignal;
+  }) => Promise<void>;
   /**
    * Smooth keyframes: four in-between stills, five clips, one joined file.
    * Returns the path of the joined mp4 inside `workDir`.
@@ -73,6 +89,7 @@ export type TransformDeps = {
     signal: AbortSignal;
     onProgress: (update: ProgressUpdate) => void;
     onKeyframe: (index: number, filePath: string) => void;
+    onClip: (index: number, filePath: string) => void;
   }) => Promise<string>;
   /** Reserves the on-disk slot for the finished video. */
   reserve: () => Promise<{
@@ -221,7 +238,9 @@ export async function handleTransform(
       );
     }
     if (checkVoiceLine(voiceText)) {
-      return jsonError(400, VOICE_LINE_BLOCKED_MESSAGE);
+      const blocked = safetyError({ type: "voice" });
+      logFailure(blocked);
+      return jsonError(400, blocked.message);
     }
     voice = { text: voiceText, voice: voiceValue ?? DEFAULT_VOICE };
   }
@@ -448,6 +467,9 @@ async function startKeyframeJob(options: {
   const directory = workDir;
   void enqueueJob(async () => {
     let slot: Awaited<ReturnType<TransformDeps["reserve"]>> | undefined;
+    const keyframePaths: string[] = [];
+    const clipPaths: string[] = [];
+    let startPath = "";
     try {
       job.update("Cropping both photos to the chosen area", 10);
       const frames = await regionFrames(
@@ -459,7 +481,7 @@ async function startKeyframeJob(options: {
       );
       await rm(path.join(directory, "upload-1"), { force: true });
       await rm(path.join(directory, "upload-2"), { force: true });
-      const startPath = path.join(directory, "start.jpg");
+      startPath = path.join(directory, "start.jpg");
       const endPath = path.join(directory, "end.jpg");
       await writeFile(startPath, frames.start);
       await writeFile(endPath, frames.end);
@@ -471,7 +493,13 @@ async function startKeyframeJob(options: {
         workDir: directory,
         signal: job.signal,
         onProgress: (update) => job.update(update.message, update.percent),
-        onKeyframe: (index, filePath) => job.addFrame(index, filePath),
+        onKeyframe: (index, filePath) => {
+          keyframePaths[index - 1] = filePath;
+          job.addFrame(index, filePath);
+        },
+        onClip: (index, filePath) => {
+          clipPaths[index - 1] = filePath;
+        },
       });
       if (job.signal.aborted || job.status !== "running") return;
 
@@ -500,11 +528,41 @@ async function startKeyframeJob(options: {
       if (!(error instanceof MorphError) || error.kind !== "aborted") {
         logFailure(error);
       }
-      job.fail(
-        error instanceof MorphError
-          ? error.message
-          : toClientMessage(error),
-      );
+      const message =
+        error instanceof MorphError ? error.message : toClientMessage(error);
+      const finishedKeyframes = keyframePaths.filter((file) => file.length > 0);
+      const finishedClips = clipPaths.filter((file) => file.length > 0);
+      let partials: PartialAsset[] = [];
+      if (job.status === "running" && (finishedKeyframes.length > 0 || finishedClips.length > 0)) {
+        job.update("Saving what finished", 94);
+        try {
+          partials = await saveFinishedParts({
+            deps,
+            jobId: job.id,
+            directory,
+            startPath,
+            keyframes: finishedKeyframes,
+            clips: finishedClips,
+            addFrame: (index, filePath) => job.addFrame(index, filePath),
+          });
+        } catch {
+          partials = [];
+        }
+      }
+      if (job.status !== "running") return;
+      const summary = describePartials({
+        blocked: error instanceof MorphError && error.kind === "safety",
+        stage: error instanceof MorphError ? error.stage : undefined,
+        keyframes: partials.filter((item) => item.kind === "image").length,
+        clips: partials.filter(
+          (item) => item.kind === "video" && item.label.startsWith("Clip "),
+        ).length,
+      });
+      job.fail(message, {
+        summary: summary ?? undefined,
+        partials,
+        keepFiles: partials.some((item) => item.kind === "image"),
+      });
     }
   });
 
@@ -512,4 +570,101 @@ async function startKeyframeJob(options: {
     { jobId: job.id },
     { status: 202, headers: { "Cache-Control": "no-store" } },
   );
+}
+
+/**
+ * Watermarks pieces that already exist on disk. Does not call fal again.
+ * Join runs on the raw clips first, then each clip and still is marked on its own.
+ */
+async function saveFinishedParts(options: {
+  deps: TransformDeps;
+  jobId: string;
+  directory: string;
+  startPath: string;
+  keyframes: string[];
+  clips: string[];
+  addFrame: (index: number, filePath: string) => void;
+}): Promise<PartialAsset[]> {
+  const { deps, clips, keyframes, startPath, directory, jobId, addFrame } = options;
+  const assets: PartialAsset[] = [];
+
+  if (clips.length >= 2 && deps.join && startPath) {
+    const boundaries = [startPath, ...keyframes.slice(0, clips.length)];
+    const joined = path.join(directory, "partial-join.mp4");
+    if (boundaries.length === clips.length + 1 && boundaries.every((file) => file)) {
+      try {
+        await deps.join({
+          clips,
+          boundaries,
+          outputPath: joined,
+        });
+        const slot = await deps.reserve();
+        try {
+          await deps.watermark(joined, slot.partPath);
+          await slot.commit();
+          assets.push({
+            kind: "video",
+            label: "Download what finished",
+            url: `/api/videos/${slot.id}`,
+            downloadUrl: `/api/videos/${slot.id}?download=1`,
+          });
+        } catch (error) {
+          await slot.abort().catch(() => undefined);
+          throw error;
+        }
+      } catch {
+        /* The separate clips can still be saved. */
+      } finally {
+        await rm(joined, { force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  for (let index = 0; index < clips.length; index += 1) {
+    const source = clips[index];
+    if (!source) continue;
+    try {
+      const slot = await deps.reserve();
+      try {
+        await deps.watermark(source, slot.partPath);
+        await slot.commit();
+        assets.push({
+          kind: "video",
+          label: `Clip ${index + 1} of ${KEYFRAME_CLIP_COUNT}`,
+          url: `/api/videos/${slot.id}`,
+          downloadUrl: `/api/videos/${slot.id}?download=1`,
+        });
+      } catch (error) {
+        await slot.abort().catch(() => undefined);
+        throw error;
+      }
+    } catch {
+      /* Skip a clip that could not be marked. Never offer the unmarked file. */
+    } finally {
+      await rm(source, { force: true }).catch(() => undefined);
+    }
+  }
+
+  if (deps.watermarkImage) {
+    for (let index = 0; index < keyframes.length; index += 1) {
+      const source = keyframes[index];
+      if (!source) continue;
+      const marked = path.join(directory, `kf-${index + 1}-marked.jpg`);
+      try {
+        await deps.watermarkImage(source, marked);
+        addFrame(index + 1, marked);
+        assets.push({
+          kind: "image",
+          label: `Keyframe ${index + 1} of ${KEYFRAME_INBETWEEN_COUNT}`,
+          url: `/api/transform/jobs/${jobId}/frame/${index + 1}`,
+          downloadUrl: `/api/transform/jobs/${jobId}/frame/${index + 1}`,
+        });
+        await rm(source, { force: true }).catch(() => undefined);
+      } catch {
+        await rm(marked, { force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  return assets;
 }

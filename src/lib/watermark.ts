@@ -144,28 +144,82 @@ export function burnAiWatermarkFile(
   return withFfmpegLock(() => encodeWithWatermark(inputPath, outputPath, signal));
 }
 
+async function aiMarkFilter(filePath: string, signal?: AbortSignal) {
+  const height = await probeHeight(filePath, signal);
+  const font = escapeFilterValue(await findFont());
+  const fontSize = Math.max(22, Math.round(height / 18));
+  const margin = Math.max(12, Math.round(height / 24));
+  const pad = Math.max(6, Math.round(fontSize / 4));
+  return [
+    `drawtext=fontfile=${font}`,
+    "text='AI'",
+    "fontcolor=white",
+    `fontsize=${fontSize}`,
+    "box=1",
+    "boxcolor=black@0.55",
+    `boxborderw=${pad}`,
+    `x=w-tw-${margin}`,
+    `y=${margin}`,
+  ].join(":");
+}
+
+/**
+ * Burns the same AI mark onto one still. Used for keyframes that finished
+ * before a later step failed. One ffmpeg, file to file.
+ */
+export function burnAiWatermarkImage(
+  inputPath: string,
+  outputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  return withFfmpegLock(() => encodeImageWatermark(inputPath, outputPath, signal));
+}
+
+async function encodeImageWatermark(
+  inputPath: string,
+  outputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    const filter = await aiMarkFilter(inputPath, signal);
+    await runProcess(
+      "ffmpeg",
+      [
+        "-y",
+        "-nostdin",
+        "-threads",
+        "1",
+        "-i",
+        inputPath,
+        "-filter_threads",
+        "1",
+        "-vf",
+        filter,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        outputPath,
+      ],
+      signal,
+    );
+  } catch (error) {
+    await rm(outputPath, { force: true });
+    if (error instanceof MorphError) throw error;
+    throw new MorphError(
+      "watermark",
+      "The AI mark could not be added to the picture.",
+    );
+  }
+}
+
 async function encodeWithWatermark(
   inputPath: string,
   outputPath: string,
   signal?: AbortSignal,
 ): Promise<void> {
   try {
-    const height = await probeHeight(inputPath, signal);
-    const font = escapeFilterValue(await findFont());
-    const fontSize = Math.max(22, Math.round(height / 18));
-    const margin = Math.max(12, Math.round(height / 24));
-    const pad = Math.max(6, Math.round(fontSize / 4));
-    const filter = [
-      `drawtext=fontfile=${font}`,
-      "text='AI'",
-      "fontcolor=white",
-      `fontsize=${fontSize}`,
-      "box=1",
-      "boxcolor=black@0.55",
-      `boxborderw=${pad}`,
-      `x=w-tw-${margin}`,
-      `y=${margin}`,
-    ].join(":");
+    const filter = await aiMarkFilter(inputPath, signal);
 
     await runProcess(
       "ffmpeg",

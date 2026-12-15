@@ -129,7 +129,9 @@ function imageGateway(
   return fake;
 }
 
-function videoGateway(): FalGateway & { inputs: MorphInput[] } {
+function videoGateway(
+  hooks: { status?: () => Promise<QueueSnapshot> } = {},
+): FalGateway & { inputs: MorphInput[] } {
   const fake = {
     inputs: [] as MorphInput[],
     async upload(file: Blob) {
@@ -141,6 +143,7 @@ function videoGateway(): FalGateway & { inputs: MorphInput[] } {
       return { requestId: `vid-${fake.inputs.length}` };
     },
     async status() {
+      if (hooks.status) return hooks.status();
       return { status: "COMPLETED" as const };
     },
     async result(requestId: string) {
@@ -294,6 +297,107 @@ describe("runKeyframePipeline", () => {
         (error: unknown) => error instanceof MorphError && error.kind === "aborted",
       );
       assert.equal(images.cancelled, 1);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("names the keyframe when the image safety filter blocks it and does not continue", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "morph-kf-safety-"));
+    let polls = 0;
+    const images = imageGateway({
+      status: async () => {
+        polls += 1;
+        if (polls === 2) throw new Error("content_policy_violation");
+        return { status: "COMPLETED" };
+      },
+    });
+    const video = videoGateway();
+    const stills: number[] = [];
+    try {
+      await writeFile(path.join(directory, "start.jpg"), Buffer.from("start"));
+      await writeFile(path.join(directory, "end.jpg"), Buffer.from("end"));
+      await assert.rejects(
+        () =>
+          runKeyframePipeline({
+            startPath: path.join(directory, "start.jpg"),
+            endPath: path.join(directory, "end.jpg"),
+            region: "torso",
+            workDir: directory,
+            hasKey: () => true,
+            sleep: async () => undefined,
+            upload: async () => `https://v3.fal.media/up-${stills.length}.jpg`,
+            images,
+            video,
+            download: async (_url, dest) => {
+              await writeFile(dest, "bytes");
+            },
+            onProgress() {},
+            onKeyframe: (index) => stills.push(index),
+          }),
+        (error: unknown) => {
+          assert.ok(error instanceof MorphError);
+          assert.equal(error.kind, "safety");
+          assert.equal(error.stage, "keyframe 2/4");
+          assert.equal(
+            error.message,
+            "Blocked by the image safety filter while making keyframe 2 of 4. Try turning Smooth off or using different photos.",
+          );
+          return true;
+        },
+      );
+      assert.deepEqual(stills, [1]);
+      assert.equal(images.inputs.length, 2);
+      assert.equal(video.inputs.length, 0);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("names the clip when the video safety filter blocks it and does not start the next clip", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "morph-kf-clip-"));
+    let polls = 0;
+    const video = videoGateway({
+      status: async () => {
+        polls += 1;
+        if (polls === 3) throw new Error("safety filter blocked this video");
+        return { status: "COMPLETED" };
+      },
+    });
+    const clips: number[] = [];
+    try {
+      await writeFile(path.join(directory, "start.jpg"), Buffer.from("start"));
+      await writeFile(path.join(directory, "end.jpg"), Buffer.from("end"));
+      await assert.rejects(
+        () =>
+          runKeyframePipeline({
+            startPath: path.join(directory, "start.jpg"),
+            endPath: path.join(directory, "end.jpg"),
+            region: "hips",
+            workDir: directory,
+            hasKey: () => true,
+            sleep: async () => undefined,
+            upload: async () => "https://v3.fal.media/up.jpg",
+            images: imageGateway(),
+            video,
+            download: async (_url, dest) => {
+              await writeFile(dest, "bytes");
+            },
+            onProgress() {},
+            onClip: (index) => clips.push(index),
+          }),
+        (error: unknown) => {
+          assert.ok(error instanceof MorphError);
+          assert.equal(error.stage, "clip 3/5");
+          assert.equal(
+            error.message,
+            "Blocked by the video safety filter (clip 3 of 5). Try different photos.",
+          );
+          return true;
+        },
+      );
+      assert.deepEqual(clips, [1, 2]);
+      assert.equal(video.inputs.length, 3);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

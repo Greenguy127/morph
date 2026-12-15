@@ -1,11 +1,13 @@
+import { VOICE_BLOCKED_MESSAGE } from "@/lib/errors";
+
 /**
  * Lightweight server-side check for the optional voice line. Runs before any
  * paid provider call, costs nothing, and does not depend on fal credits.
  * The provider safety filter on the video request stays on as a second layer.
+ * What gets blocked is unchanged; only the sentence shown to the user moved.
  */
 
-export const VOICE_LINE_BLOCKED_MESSAGE =
-  "That voice line can't be used. Voice lines can't include sexual content, slurs or hate, threats, or claim to be a real statement by a public figure. Please write a different line.";
+export const VOICE_LINE_BLOCKED_MESSAGE = VOICE_BLOCKED_MESSAGE;
 
 export type VoiceLineBlockReason = "sexual" | "hate" | "threat" | "impersonation";
 
