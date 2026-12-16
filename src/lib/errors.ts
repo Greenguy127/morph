@@ -40,6 +40,9 @@ export class ImagePrepareError extends Error {
   }
 }
 
+/** Where the fal account that pays for Kling and the stills is topped up. */
+export const FAL_BILLING_URL = "https://fal.ai/dashboard/billing";
+
 export const CREDITS_MESSAGE =
   "Video generation is paused because your fal account is out of credits. Add credits at fal.ai, then try again.";
 
