@@ -12,7 +12,7 @@ export type PartialAsset = {
 export function describePartials(options: {
   /** True when a safety filter stopped the run. */
   blocked: boolean;
-  /** Log label such as `clip 3/5` or `keyframe 2/4`, when the failing step is known. */
+  /** Log label such as `clip 3/17` or `keyframe 2/16`, when the failing step is known. */
   stage?: string;
   keyframes: number;
   clips: number;

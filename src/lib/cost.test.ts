@@ -40,7 +40,7 @@ describe("estimateTransformUsd", () => {
     assert.equal(formatUsd(1.68), "about $1.68");
   });
 
-  it("prices smooth mode as 15 silent seconds plus four 1K stills, for either length", () => {
+  it("prices smooth mode as 51 silent seconds plus sixteen 1K stills, for either length", () => {
     // 1120 output-image tokens × $0.000035294 = $0.03952928, the figure
     // fal estimate_cost returned for a 1K JPEG on 2026-12-14.
     assert.equal(
@@ -66,16 +66,16 @@ describe("estimateTransformUsd", () => {
       audio: true,
       keyframes: true,
     });
-    assert.equal(KEYFRAME_OUTPUT_SECONDS, 15);
-    assert.equal(five.seconds, 15);
-    assert.equal(ten.seconds, 15);
+    assert.equal(KEYFRAME_OUTPUT_SECONDS, 51);
+    assert.equal(five.seconds, 51);
+    assert.equal(ten.seconds, 51);
     assert.equal(five.usd, ten.usd);
     assert.equal(five.lengthNote, KEYFRAME_LENGTH_NOTE);
-    assert.match(KEYFRAME_LENGTH_NOTE, /15 seconds/);
-    // Five 3-second silent clips are $1.68. The four stills, priced from
-    // fal's 1K token rates and rounded up to the next cent, bring it to $1.89.
-    assert.equal(five.usd, 1.89);
-    assert.equal(formatUsd(five.usd), "about $1.89");
+    assert.match(KEYFRAME_LENGTH_NOTE, /51 seconds/);
+    // Seventeen 3-second silent clips are $5.712. The sixteen stills, priced
+    // from fal's 1K token rates and rounded up to the next cent, bring it to $6.56.
+    assert.equal(five.usd, 6.56);
+    assert.equal(formatUsd(five.usd), "about $6.56");
     const cents = Math.round(five.usd * 100);
     const nanoCents = Math.round(keyframeTotalNano() / 10_000_000);
     assert.ok(cents === nanoCents || cents === nanoCents + 1);

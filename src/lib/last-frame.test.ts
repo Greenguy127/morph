@@ -22,8 +22,8 @@ describe("lastFinishedStill", () => {
       asset("Download what finished"),
       asset("Clip 1 of 5"),
       asset("Clip 2 of 5"),
-      asset("Keyframe 1 of 4", "image"),
-      asset("Keyframe 4 of 4", "image"),
+      asset("Keyframe 1 of 16", "image"),
+      asset("Keyframe 16 of 16", "image"),
     ]);
     assert.equal(chosen?.label, "Clip 2 of 5");
     assert.equal(chosen?.url, "/media/Clip 2 of 5");
@@ -31,10 +31,10 @@ describe("lastFinishedStill", () => {
 
   it("uses the last keyframe when no clip finished", () => {
     const chosen = lastFinishedStill([
-      asset("Keyframe 1 of 4", "image"),
-      asset("Keyframe 3 of 4", "image"),
+      asset("Keyframe 1 of 16", "image"),
+      asset("Keyframe 3 of 16", "image"),
     ]);
-    assert.equal(chosen?.label, "Keyframe 3 of 4");
+    assert.equal(chosen?.label, "Keyframe 3 of 16");
     assert.equal(chosen?.kind, "image");
   });
 

@@ -11,30 +11,41 @@ import {
 } from "@/lib/morph";
 
 /**
- * In-between stills. google/nano-banana-2.1/edit is fal's current default
- * multi-reference editor (up to 14 images). Each still is conditioned on
- * photo 1, photo 2, and — after the first — the previous still, so the step
- * stays on the path between the two photos and continuous with the frame
- * before it. Resolution stays 1K JPEG to keep memory and cost down.
+ * Sixteen in-between stills, evenly spaced between the two photos.
  *
- * This model has no enable_safety_checker switch. safety_tolerance is the
- * filter: "1" is strictest, "6" is least strict, and "4" is the provider
+ * google/nano-banana-2.1/edit returns at most 4 images per call
+ * (`num_images` maximum 4) and is guided by up to about 14 reference
+ * images. Each still has to follow the previous one, so this app makes one
+ * image per call (`num_images` 1) with photo 1, photo 2, and — after the
+ * first — the previous still (2 or 3 references, under that cap). Resolution
+ * stays 1K JPEG to keep memory and cost down.
+ *
+ * Kling image-to-video accepts only a start frame and an end frame, and a
+ * clip is 3–15 seconds. The two photos plus these stills are 18 frames,
+ * joined from 17 silent 3-second clips.
+ *
+ * This image model has no enable_safety_checker switch. safety_tolerance is
+ * the filter: "1" is strictest, "6" is least strict, and "4" is the provider
  * default. The app always sends "4" and never offers a way to change it.
- * Checked against the fal schema on 2026-12-14.
+ * Checked against the fal schema on 2026-12-16.
  */
 export const KEYFRAME_IMAGE_ENDPOINT = "google/nano-banana-2.1/edit";
 
 export const KEYFRAME_CLIP_DURATION = "3" as const;
 export const KEYFRAME_CLIP_SECONDS = 3;
-export const KEYFRAME_CLIP_COUNT = 5;
-export const KEYFRAME_INBETWEEN_COUNT = 4;
-/** Photo 1 + four generated stills + photo 2. */
-export const KEYFRAME_TOTAL = 6;
+export const KEYFRAME_INBETWEEN_COUNT = 16;
+/** One clip between each pair of frames, including the two photos. */
+export const KEYFRAME_CLIP_COUNT = KEYFRAME_INBETWEEN_COUNT + 1;
+/** Photo 1 + generated stills + photo 2. */
+export const KEYFRAME_TOTAL = KEYFRAME_INBETWEEN_COUNT + 2;
 export const KEYFRAME_OUTPUT_SECONDS =
   KEYFRAME_CLIP_SECONDS * KEYFRAME_CLIP_COUNT;
 
 /** Evenly spaced stops between photo 1 (0) and photo 2 (1). */
-export const KEYFRAME_FRACTIONS = [0.2, 0.4, 0.6, 0.8] as const;
+export const KEYFRAME_FRACTIONS: readonly number[] = Array.from(
+  { length: KEYFRAME_INBETWEEN_COUNT },
+  (_, index) => (index + 1) / (KEYFRAME_INBETWEEN_COUNT + 1),
+);
 
 export type ImageGateway = {
   submitImage(input: ImageEditInput): Promise<{ requestId: string }>;

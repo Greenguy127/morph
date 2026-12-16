@@ -2,8 +2,12 @@ import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { PartialAsset } from "@/lib/partials";
 
-/** A phone can lock its screen during a long run. Cancel only after a long silence. */
-const STALE_MS = 10 * 60 * 1000;
+/**
+ * A phone can lock during a long smooth run. Progress updates refresh this
+ * clock. It is longer than one Kling clip's 12-minute timeout, so a locked
+ * screen does not cancel a step that is still running.
+ */
+const STALE_MS = 15 * 60 * 1000;
 const KEEP_MS = 2 * 60 * 60 * 1000;
 
 export type JobStatus = "running" | "complete" | "error";
@@ -86,12 +90,15 @@ export function createTransformJob(workDir: string): TransformJob {
       if (job.status !== "running") return;
       job.message = message;
       job.percent = percent;
+      entry.lastSeen = Date.now();
     },
     addFrame(index, filePath) {
       job.frames.set(index, filePath);
+      entry.lastSeen = Date.now();
     },
     addClip(index, url) {
       job.clipUrls[index - 1] = url;
+      entry.lastSeen = Date.now();
     },
     complete(videoId) {
       if (job.status !== "running") return;

@@ -108,9 +108,9 @@ export type KeyframeRunOptions = {
   download: (url: string, destPath: string) => Promise<unknown>;
   join?: typeof joinKeyframeClips;
   onProgress: (update: ProgressUpdate) => void;
-  /** Called with 1..4 once each generated still is on disk. */
+  /** Called with 1..KEYFRAME_INBETWEEN_COUNT once each generated still is on disk. */
   onKeyframe?: (index: number, filePath: string) => void | Promise<void>;
-  /** Called with 1..5 once each clip file is on disk. Not called for a clip that failed. */
+  /** Called with 1..KEYFRAME_CLIP_COUNT once each clip file is on disk. Not called for a clip that failed. */
   onClip?: (index: number, filePath: string) => void | Promise<void>;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
@@ -122,10 +122,15 @@ export type KeyframeRunOptions = {
 };
 
 /**
- * Builds 4 in-between stills, then 5 silent Kling clips, then writes
- * `joined.mp4` in `workDir`. Downloads stream to disk. Only one provider
- * call is in flight at a time.
+ * Builds the in-between stills one at a time, then one silent Kling clip
+ * between each pair of frames, then writes `joined.mp4` in `workDir`.
+ * Downloads stream to disk. Only one provider call is in flight at a time.
  */
+
+/** Progress inside a band, so a long run stays within 0–100. */
+function stepPercent(start: number, end: number, step: number, total: number) {
+  return Math.round(start + ((end - start) * step) / Math.max(1, total));
+}
 export async function runKeyframePipeline(
   options: KeyframeRunOptions,
 ): Promise<string> {
@@ -159,7 +164,7 @@ export async function runKeyframePipeline(
     const step = index + 1;
     options.onProgress({
       message: `Making keyframes ${step}/${KEYFRAME_INBETWEEN_COUNT}`,
-      percent: 14 + step * 9,
+      percent: stepPercent(14, 46, step, KEYFRAME_INBETWEEN_COUNT),
     });
     const input = buildKeyframeImageInput({
       startUrl,
@@ -193,7 +198,7 @@ export async function runKeyframePipeline(
     const step = index + 1;
     options.onProgress({
       message: `Clip ${step}/${KEYFRAME_CLIP_COUNT}`,
-      percent: 52 + step * 7,
+      percent: stepPercent(48, 90, step, KEYFRAME_CLIP_COUNT),
     });
     const input = buildKeyframeClipInput(
       frameUrls[index],

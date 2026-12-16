@@ -7,29 +7,29 @@ describe("describePartials", () => {
     assert.equal(
       describePartials({
         blocked: true,
-        stage: "clip 3/5",
-        keyframes: 4,
+        stage: "clip 3/17",
+        keyframes: 16,
         clips: 2,
       }),
-      "Blocked at clip 3 of 5. 2 clips and 4 keyframes finished:",
+      "Blocked at clip 3 of 17. 2 clips and 16 keyframes finished:",
     );
     assert.equal(
       describePartials({
         blocked: true,
-        stage: "keyframe 2/4",
+        stage: "keyframe 2/16",
         keyframes: 1,
         clips: 0,
       }),
-      "Blocked at keyframe 2 of 4. 1 keyframe finished:",
+      "Blocked at keyframe 2 of 16. 1 keyframe finished:",
     );
     assert.equal(
       describePartials({
         blocked: false,
-        stage: "clip 3/5",
-        keyframes: 4,
+        stage: "clip 3/17",
+        keyframes: 16,
         clips: 2,
       }),
-      "Stopped at clip 3 of 5. 2 clips and 4 keyframes finished:",
+      "Stopped at clip 3 of 17. 2 clips and 16 keyframes finished:",
     );
   });
 
