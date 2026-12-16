@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   MorphError,
@@ -24,6 +24,7 @@ import {
   type QueueSnapshot,
 } from "@/lib/morph";
 import { joinKeyframeClips } from "@/lib/concat";
+import type { FrameLedger } from "@/lib/checkpoint";
 
 export type { ImageGateway };
 
@@ -119,7 +120,19 @@ export type KeyframeRunOptions = {
   timeoutClipMs?: number;
   pollMs?: number;
   hasKey?: () => boolean;
+  /** Saved provider ids from a previous process. Steps listed here are not submitted again. */
+  recall?: FrameLedger;
+  saveRecall?: (ledger: FrameLedger) => Promise<void>;
 };
+
+async function fileExists(filePath: string) {
+  try {
+    await stat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Builds the in-between stills one at a time, then one silent Kling clip
@@ -149,9 +162,31 @@ export async function runKeyframePipeline(
   const imageTimeout = options.timeoutImageMs ?? IMAGE_TIMEOUT_MS;
   const clipTimeout = options.timeoutClipMs ?? CLIP_TIMEOUT_MS;
 
-  options.onProgress({ message: "Uploading both photos", percent: 12 });
-  const startUrl = await uploadJpeg(options.upload, options.startPath);
-  const endUrl = await uploadJpeg(options.upload, options.endPath);
+  const ledger: FrameLedger = {
+    startUrl: options.recall?.startUrl,
+    endUrl: options.recall?.endUrl,
+    stillUrls: [...(options.recall?.stillUrls ?? [])],
+    pendingImage: options.recall?.pendingImage,
+    pendingClip: options.recall?.pendingClip,
+  };
+  const saveLedger = async () => {
+    await options.saveRecall?.({
+      startUrl: ledger.startUrl,
+      endUrl: ledger.endUrl,
+      stillUrls: ledger.stillUrls.slice(),
+      pendingImage: ledger.pendingImage,
+      pendingClip: ledger.pendingClip,
+    });
+  };
+
+  if (!ledger.startUrl || !ledger.endUrl) {
+    options.onProgress({ message: "Uploading both photos", percent: 12 });
+    ledger.startUrl = await uploadJpeg(options.upload, options.startPath);
+    ledger.endUrl = await uploadJpeg(options.upload, options.endPath);
+    await saveLedger();
+  }
+  const startUrl = ledger.startUrl;
+  const endUrl = ledger.endUrl;
   if (options.signal?.aborted) {
     throw new MorphError("aborted", "The transformation was cancelled.");
   }
@@ -162,30 +197,61 @@ export async function runKeyframePipeline(
 
   for (let index = 0; index < KEYFRAME_INBETWEEN_COUNT; index += 1) {
     const step = index + 1;
+    const filePath = path.join(options.workDir, `kf-${step}.jpg`);
+    const savedUrl = ledger.stillUrls[index];
+    if (savedUrl) {
+      if (!(await fileExists(filePath))) await options.download(savedUrl, filePath);
+      previousUrl = savedUrl;
+      frameUrls.push(previousUrl);
+      framePaths.push(filePath);
+      continue;
+    }
+    if (await fileExists(filePath)) {
+      previousUrl = await uploadJpeg(options.upload, filePath);
+      ledger.stillUrls[index] = previousUrl;
+      ledger.pendingImage = undefined;
+      await saveLedger();
+      frameUrls.push(previousUrl);
+      framePaths.push(filePath);
+      continue;
+    }
     options.onProgress({
       message: `Making keyframes ${step}/${KEYFRAME_INBETWEEN_COUNT}`,
       percent: stepPercent(14, 46, step, KEYFRAME_INBETWEEN_COUNT),
     });
+    const fraction = KEYFRAME_FRACTIONS[index];
+    if (fraction == null) {
+      throw new MorphError("result", "The transformation failed. Try again in a moment.");
+    }
     const input = buildKeyframeImageInput({
       startUrl,
       endUrl,
       previousUrl,
-      fraction: KEYFRAME_FRACTIONS[index],
+      fraction,
       region: options.region,
     });
+    const pending =
+      ledger.pendingImage?.index === index ? ledger.pendingImage.requestId : undefined;
     const imageUrl = await runImage(options, input, step, {
       pause,
       now,
       pollMs,
       timeoutMs: imageTimeout,
+      requestId: pending,
+      onSubmitted: async (requestId) => {
+        ledger.pendingImage = { index, requestId };
+        await saveLedger();
+      },
     });
-    const filePath = path.join(options.workDir, `kf-${step}.jpg`);
     await options.download(imageUrl, filePath);
     if (options.signal?.aborted) {
       throw new MorphError("aborted", "The transformation was cancelled.");
     }
     await options.onKeyframe?.(step, filePath);
     previousUrl = await uploadJpeg(options.upload, filePath);
+    ledger.stillUrls[index] = previousUrl;
+    ledger.pendingImage = undefined;
+    await saveLedger();
     frameUrls.push(previousUrl);
     framePaths.push(filePath);
   }
@@ -196,6 +262,11 @@ export async function runKeyframePipeline(
   const clipPaths: string[] = [];
   for (let index = 0; index < KEYFRAME_CLIP_COUNT; index += 1) {
     const step = index + 1;
+    const filePath = path.join(options.workDir, `clip-${index}.mp4`);
+    if (await fileExists(filePath)) {
+      clipPaths.push(filePath);
+      continue;
+    }
     options.onProgress({
       message: `Clip ${step}/${KEYFRAME_CLIP_COUNT}`,
       percent: stepPercent(48, 90, step, KEYFRAME_CLIP_COUNT),
@@ -205,17 +276,25 @@ export async function runKeyframePipeline(
       frameUrls[index + 1],
       options.region,
     );
+    const pending =
+      ledger.pendingClip?.index === index ? ledger.pendingClip.requestId : undefined;
     const videoUrl = await runClip(options, input, step, {
       pause,
       now,
       pollMs,
       timeoutMs: clipTimeout,
+      requestId: pending,
+      onSubmitted: async (requestId) => {
+        ledger.pendingClip = { index, requestId };
+        await saveLedger();
+      },
     });
-    const filePath = path.join(options.workDir, `clip-${index}.mp4`);
     await options.download(videoUrl, filePath);
     if (options.signal?.aborted) {
       throw new MorphError("aborted", "The transformation was cancelled.");
     }
+    ledger.pendingClip = undefined;
+    await saveLedger();
     await options.onClip?.(step, filePath);
     clipPaths.push(filePath);
   }
@@ -241,6 +320,8 @@ async function runImage(
     now: () => number;
     pollMs: number;
     timeoutMs: number;
+    requestId?: string;
+    onSubmitted?: (requestId: string) => Promise<void>;
   },
 ): Promise<string> {
   const stage: SafetyStage = {
@@ -248,11 +329,14 @@ async function runImage(
     index: step,
     total: KEYFRAME_INBETWEEN_COUNT,
   };
-  let requestId = "";
-  try {
-    requestId = (await options.images.submitImage(input)).requestId;
-  } catch (error) {
-    throw mapProviderError(error, stage);
+  let requestId = clock.requestId ?? "";
+  if (!requestId) {
+    try {
+      requestId = (await options.images.submitImage(input)).requestId;
+    } catch (error) {
+      throw mapProviderError(error, stage);
+    }
+    await clock.onSubmitted?.(requestId);
   }
   await waitForQueue({
     status: () => options.images.imageStatus(requestId),
@@ -287,6 +371,8 @@ async function runClip(
     now: () => number;
     pollMs: number;
     timeoutMs: number;
+    requestId?: string;
+    onSubmitted?: (requestId: string) => Promise<void>;
   },
 ): Promise<string> {
   const stage: SafetyStage = {
@@ -294,11 +380,14 @@ async function runClip(
     index: step,
     total: KEYFRAME_CLIP_COUNT,
   };
-  let requestId = "";
-  try {
-    requestId = (await options.video.submit(input)).requestId;
-  } catch (error) {
-    throw mapProviderError(error, stage);
+  let requestId = clock.requestId ?? "";
+  if (!requestId) {
+    try {
+      requestId = (await options.video.submit(input)).requestId;
+    } catch (error) {
+      throw mapProviderError(error, stage);
+    }
+    await clock.onSubmitted?.(requestId);
   }
   await waitForQueue({
     status: () => options.video.status(requestId),

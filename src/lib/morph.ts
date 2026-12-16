@@ -250,6 +250,13 @@ export async function runMorph(options: {
   duration?: MorphDuration;
   voice?: MorphVoice;
   onProgress: (update: ProgressUpdate) => void;
+  /**
+   * Poll this provider request instead of submitting a new one.
+   * Used when the process restarts after the paid call was already accepted.
+   */
+  resumeRequestId?: string;
+  /** Called with the new request id before polling, so a crash can resume it. */
+  onSubmitted?: (requestId: string) => Promise<void> | void;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -271,47 +278,50 @@ export async function runMorph(options: {
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
 
   const talk = options.mode === "talk";
-  options.onProgress({
-    message: talk ? "Uploading the photo" : "Uploading both photos",
-    percent: 18,
-  });
-  const startUrl = await options.gateway.upload(options.start);
-  const endUrl =
-    !talk && options.end ? await options.gateway.upload(options.end) : null;
-
-  if (options.signal?.aborted) {
-    throw new MorphError("aborted", "The transformation was cancelled.");
-  }
-
-  options.onProgress({
-    message: talk ? "Starting the talking clip" : "Starting the transformation",
-    percent: 32,
-  });
-  const duration = options.duration ?? DEFAULT_MORPH_DURATION;
-  let input: MorphInput;
-  if (talk) {
-    if (!options.voice) {
-      throw new MorphError("provider", "Add a voice line for Talk only.");
-    }
-    input = buildTalkInput(startUrl, duration, options.voice);
-  } else {
-    if (!endUrl) {
-      throw new MorphError("provider", "Choose a photo for box 2.");
-    }
-    input = buildMorphInput(
-      startUrl,
-      endUrl,
-      options.region,
-      duration,
-      options.voice ?? null,
-    );
-  }
   const stage: SafetyStage = talk ? { type: "talk" } : { type: "video" };
-  let requestId = "";
-  try {
-    requestId = (await options.gateway.submit(input)).requestId;
-  } catch (error) {
-    throw mapProviderError(error, stage);
+  let requestId = options.resumeRequestId ?? "";
+  if (!requestId) {
+    options.onProgress({
+      message: talk ? "Uploading the photo" : "Uploading both photos",
+      percent: 18,
+    });
+    const startUrl = await options.gateway.upload(options.start);
+    const endUrl =
+      !talk && options.end ? await options.gateway.upload(options.end) : null;
+
+    if (options.signal?.aborted) {
+      throw new MorphError("aborted", "The transformation was cancelled.");
+    }
+
+    options.onProgress({
+      message: talk ? "Starting the talking clip" : "Starting the transformation",
+      percent: 32,
+    });
+    const duration = options.duration ?? DEFAULT_MORPH_DURATION;
+    let input: MorphInput;
+    if (talk) {
+      if (!options.voice) {
+        throw new MorphError("provider", "Add a voice line for Talk only.");
+      }
+      input = buildTalkInput(startUrl, duration, options.voice);
+    } else {
+      if (!endUrl) {
+        throw new MorphError("provider", "Choose a photo for box 2.");
+      }
+      input = buildMorphInput(
+        startUrl,
+        endUrl,
+        options.region,
+        duration,
+        options.voice ?? null,
+      );
+    }
+    try {
+      requestId = (await options.gateway.submit(input)).requestId;
+    } catch (error) {
+      throw mapProviderError(error, stage);
+    }
+    await options.onSubmitted?.(requestId);
   }
 
   const started = now();

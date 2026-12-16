@@ -289,6 +289,53 @@ describe("runKeyframePipeline", () => {
     }
   });
 
+  it("polls a saved still instead of paying for it again", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "morph-kf-resume-"));
+    const images = imageGateway();
+    const seen: string[] = [];
+    images.imageStatus = async (requestId: string) => {
+      seen.push(requestId);
+      return { status: "COMPLETED" as const };
+    };
+    const saves: string[] = [];
+    try {
+      await writeFile(path.join(directory, "start.jpg"), Buffer.from("start"));
+      await writeFile(path.join(directory, "end.jpg"), Buffer.from("end"));
+      await runKeyframePipeline({
+        startPath: path.join(directory, "start.jpg"),
+        endPath: path.join(directory, "end.jpg"),
+        region: "face",
+        workDir: directory,
+        hasKey: () => true,
+        sleep: async () => undefined,
+        upload: async () => "https://v3.fal.media/up.jpg",
+        images,
+        video: videoGateway(),
+        download: async (_url, dest) => {
+          await writeFile(dest, "bytes");
+        },
+        join: async ({ outputPath }) => {
+          await writeFile(outputPath, "joined");
+        },
+        onProgress() {},
+        recall: {
+          startUrl: "https://v3.fal.media/start.jpg",
+          endUrl: "https://v3.fal.media/end.jpg",
+          stillUrls: [],
+          pendingImage: { index: 0, requestId: "already-paid" },
+        },
+        saveRecall: async (ledger) => {
+          if (ledger.pendingImage) saves.push(ledger.pendingImage.requestId);
+        },
+      });
+      assert.equal(seen[0], "already-paid");
+      assert.equal(images.inputs.length, 15);
+      assert.equal(saves.includes("already-paid"), false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("does not call fal when FAL_KEY is missing", async () => {
     let uploads = 0;
     await assert.rejects(

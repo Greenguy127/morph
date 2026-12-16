@@ -109,6 +109,37 @@ describe("buildMorphInput", () => {
 });
 
 describe("runMorph", () => {
+  it("polls a saved request and does not submit another clip", async () => {
+    let uploads = 0;
+    let submits = 0;
+    const fake = gateway({
+      async upload() {
+        uploads += 1;
+        return "https://v3.fal.media/a.jpg";
+      },
+      async submit() {
+        submits += 1;
+        return { requestId: "new" };
+      },
+      async result(requestId: string) {
+        return { videoUrl: `https://v3.fal.media/${requestId}.mp4` };
+      },
+    });
+    const url = await runMorph({
+      start: new Blob(["x"]),
+      end: new Blob(["y"]),
+      gateway: fake,
+      region: "torso",
+      resumeRequestId: "already-paid",
+      hasKey: () => true,
+      sleep: async () => undefined,
+      onProgress() {},
+    });
+    assert.equal(uploads, 0);
+    assert.equal(submits, 0);
+    assert.equal(url, "https://v3.fal.media/already-paid.mp4");
+  });
+
   it("does not call fal when FAL_KEY is missing", async () => {
     let uploads = 0;
     await assert.rejects(
