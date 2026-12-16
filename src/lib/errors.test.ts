@@ -49,19 +49,19 @@ describe("error messages", () => {
     const keyframe = mapProviderError(blocked, {
       type: "keyframe",
       index: 2,
-      total: 4,
+      total: 16,
     });
     assert.equal(keyframe.kind, "safety");
-    assert.equal(keyframe.stage, "keyframe 2/4");
+    assert.equal(keyframe.stage, "keyframe 2/16");
     assert.equal(
       keyframe.message,
-      "Blocked by the image safety filter while making keyframe 2 of 4. Try turning Smooth off or using different photos.",
+      "Blocked by the image safety filter while making keyframe 2 of 16. Try turning Smooth off or using different photos.",
     );
-    const clip = safetyError({ type: "clip", index: 3, total: 5 });
-    assert.equal(clip.stage, "clip 3/5");
+    const clip = safetyError({ type: "clip", index: 3, total: 17 });
+    assert.equal(clip.stage, "clip 3/17");
     assert.equal(
       clip.message,
-      "Blocked by the video safety filter (clip 3 of 5). Try different photos.",
+      "Blocked by the video safety filter (clip 3 of 17). Try different photos.",
     );
     assert.equal(
       safetyError({ type: "video" }).message,
@@ -82,7 +82,7 @@ describe("error messages", () => {
     };
     process.env.FAL_KEY = "test-secret-key-value";
     try {
-      logFailure(safetyError({ type: "keyframe", index: 2, total: 4 }));
+      logFailure(safetyError({ type: "keyframe", index: 2, total: 16 }));
       logFailure(
         new FakeApiError("Bad", 500, {
           detail: "see https://v3.fal.media/files/photo.jpg and test-secret-key-value",
@@ -92,7 +92,7 @@ describe("error messages", () => {
       console.error = original;
       delete process.env.FAL_KEY;
     }
-    assert.match(lines[0] ?? "", /^morph failed: stage=keyframe 2\/4 safety /);
+    assert.match(lines[0] ?? "", /^morph failed: stage=keyframe 2\/16 safety /);
     assert.doesNotMatch(lines[0] ?? "", /https?:|test-secret-key-value/);
     assert.match(lines[1] ?? "", /morph failed:/);
     assert.doesNotMatch(lines[1] ?? "", /https?:\/\/|test-secret-key-value|fal\.media/);

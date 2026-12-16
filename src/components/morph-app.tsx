@@ -33,6 +33,12 @@ import {
   estimateTransformUsd,
   formatUsd,
 } from "@/lib/cost";
+import {
+  KEYFRAME_CLIP_COUNT,
+  KEYFRAME_INBETWEEN_COUNT,
+  KEYFRAME_OUTPUT_SECONDS,
+  KEYFRAME_TOTAL,
+} from "@/lib/keyframe-plan";
 import type { PartialAsset } from "@/lib/partials";
 import { buildTimeline } from "@/lib/scrubber";
 import {
@@ -162,6 +168,10 @@ async function savePartial(
   link.download = `${asset.label.replace(/\s+/g, "-").toLowerCase()}.jpg`;
   link.click();
   URL.revokeObjectURL(objectUrl);
+}
+
+function pendingSlots(count: number): null[] {
+  return Array.from({ length: count }, () => null);
 }
 
 function AppHeader({
@@ -349,8 +359,8 @@ export function MorphApp() {
       mode: talkRun ? "talk" : smooth ? "smooth" : "single",
       photo1: first.previewUrl,
       photo2: talkRun ? undefined : second?.previewUrl,
-      keyframes: [null, null, null, null],
-      clips: talkRun || !smooth ? [null] : [null, null, null, null, null],
+      keyframes: pendingSlots(KEYFRAME_INBETWEEN_COUNT),
+      clips: talkRun || !smooth ? [null] : pendingSlots(KEYFRAME_CLIP_COUNT),
     });
     for (const url of partialBlobs.current) URL.revokeObjectURL(url);
     partialBlobs.current = [];
@@ -981,7 +991,7 @@ export function MorphApp() {
                   )}
                 >
                   {smoothOn
-                    ? `15s · ${formatUsd(smoothEstimate.usd)}`
+                    ? `${KEYFRAME_OUTPUT_SECONDS}s · ${formatUsd(smoothEstimate.usd)}`
                     : formatUsd(single.usd)}
                 </span>
               </button>
@@ -1007,14 +1017,15 @@ export function MorphApp() {
               smooth ? "bg-white text-black" : "bg-black text-white",
             )}
           >
-            <span>Smooth: 6 keyframes</span>
+            <span>Smooth: {KEYFRAME_TOTAL} keyframes</span>
             <span className="text-sm">{smooth ? "On" : "Off"}</span>
           </button>
           {smooth ? (
             <p className="mt-2 text-xs text-white/50">
-              {KEYFRAME_LENGTH_NOTE} Four in-between photos are made first, then
-              five clips are joined. A voice line is not used, so it is not
-              spoken on every clip.
+              {KEYFRAME_LENGTH_NOTE} {KEYFRAME_INBETWEEN_COUNT} in-between photos
+              are made one at a time, then {KEYFRAME_CLIP_COUNT} clips are joined.
+              Keep this page open until the video is ready. A voice line is not
+              used, so it is not spoken on every clip.
             </p>
           ) : (
             <p className="mt-2 text-xs text-white/50">
@@ -1194,11 +1205,14 @@ export function MorphApp() {
           {partials.length > 0 ? (
             <div className="mt-3 flex flex-col gap-3">
               {partials.some((item) => item.kind === "image") ? (
-                <div className="grid grid-cols-4 gap-2">
+                <div
+                  className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1"
+                  aria-label="Finished keyframes"
+                >
                   {partials
                     .filter((item) => item.kind === "image")
                     .map((item) => (
-                      <div key={item.label} className="text-left">
+                      <div key={item.label} className="w-24 shrink-0 text-left">
                         <button
                           type="button"
                           onClick={() => void savePartial(item, passcode)}
@@ -1212,7 +1226,7 @@ export function MorphApp() {
                               className="aspect-square w-full border border-white object-cover"
                             />
                           ) : null}
-                          <span className="mt-1 block text-xs text-white/70">
+                          <span className="mt-1 block text-xs leading-tight text-white/70">
                             {item.label}
                           </span>
                         </button>

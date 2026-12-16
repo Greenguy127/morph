@@ -78,7 +78,7 @@ export type TransformDeps = {
     signal?: AbortSignal;
   }) => Promise<void>;
   /**
-   * Smooth keyframes: four in-between stills, five clips, one joined file.
+   * Smooth keyframes: in-between stills, one clip between each pair, one joined file.
    * Returns the path of the joined mp4 inside `workDir`.
    */
   runKeyframes?: (args: {
@@ -224,7 +224,7 @@ export async function handleTransform(
     );
   }
   let voice: MorphVoice = null;
-  // Smooth mode stays silent. A voice line would be repeated or split across five clips.
+  // Smooth mode stays silent. A voice line would be repeated or split across every clip.
   if (keyframes) {
     voice = null;
   } else if (talk && !voiceText) {

@@ -1,3 +1,8 @@
+import {
+  KEYFRAME_CLIP_COUNT,
+  KEYFRAME_INBETWEEN_COUNT,
+} from "@/lib/keyframe-plan";
+
 export type ScrubStop = {
   at: number;
   label: string;
@@ -87,13 +92,14 @@ export function buildTimeline(input: {
     };
   }
 
+  const steps = KEYFRAME_INBETWEEN_COUNT + 1;
   const stops: ScrubStop[] = [
     { at: 0, label: "Photo 1", image: input.photo1, pending: "Photo 1" },
   ];
-  for (let index = 0; index < 4; index += 1) {
+  for (let index = 0; index < KEYFRAME_INBETWEEN_COUNT; index += 1) {
     const image = input.keyframes?.[index] ?? undefined;
     stops.push({
-      at: (index + 1) / 5,
+      at: (index + 1) / steps,
       label: `Keyframe ${index + 1}`,
       image,
       pending: `Keyframe ${index + 1} (making...)`,
@@ -107,10 +113,10 @@ export function buildTimeline(input: {
   });
 
   const segments: ScrubSegment[] = [];
-  for (let index = 0; index < 5; index += 1) {
+  for (let index = 0; index < KEYFRAME_CLIP_COUNT; index += 1) {
     segments.push({
-      start: index / 5,
-      end: (index + 1) / 5,
+      start: index / steps,
+      end: (index + 1) / steps,
       video: input.clips?.[index] ?? undefined,
       waiting: `Clip ${index + 1} (waiting)`,
       label: `Clip ${index + 1}`,
