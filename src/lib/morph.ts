@@ -41,8 +41,32 @@ const DURATION_WORDS: Record<MorphDuration, string> = {
 /** Modestly above the 0.5 default so the model follows the morph prompt more closely. */
 export const MORPH_CFG_SCALE = 0.7;
 
-const PROMPT_TAIL =
-  "The close-up framing stays the same for the whole clip, and it stays fully visible and uncovered the entire time, gently swaying and jiggling. Finish on the closing frame.";
+/**
+ * Every transitional still and clip. Positive wording only: the outfit stays
+ * as it is in the source photos. The explicit avoid-list lives in
+ * {@link CLOTHING_NEGATIVE_TERMS} so the video model can be pushed away from it.
+ */
+export const CLOTHING_KEPT_PROMPT =
+  "The person stays fully clothed in the same outfit as the source photos, with the same coverage and no added skin. The outfit stays in place and does not slip, tear, open, or turn see-through.";
+
+export const CLOTHING_NEGATIVE_TERMS = [
+  "nudity",
+  "nude",
+  "topless",
+  "exposed nipples",
+  "see-through clothing",
+  "wardrobe malfunction",
+  "undressing",
+  "clothing removal",
+  "torn clothing",
+  "lingerie",
+].join(", ");
+
+const PROMPT_TAIL = [
+  "The close-up framing stays the same for the whole clip, and it stays fully visible and uncovered the entire time, gently swaying and jiggling.",
+  CLOTHING_KEPT_PROMPT,
+  "Finish on the closing frame.",
+].join(" ");
 
 /** Prompts for the default 10-second clip. Use {@link promptForRegion} for a chosen length. */
 export const REGION_PROMPTS: Record<Region, string> = {
@@ -51,6 +75,7 @@ export const REGION_PROMPTS: Record<Region, string> = {
     "The head stays still and keeps facing the same direction, with a locked, fixed camera and no head turn.",
     "No sudden snap at the end.",
     "The face stays full, healthy, and natural at every moment.",
+    CLOTHING_KEPT_PROMPT,
   ].join(" "),
   torso: [
     "Slow, continuous physical morph in one unbroken close-up of the torso and arms, camera nearly still.",
@@ -70,6 +95,7 @@ export const MORPH_NEGATIVE_PROMPT = [
   "occlusion, subject covered, subject hidden, instant swap, sudden replacement, multi-shot",
   "camera zoom out, pull back, zooming out to show the full body",
   "blur, distort, low quality",
+  CLOTHING_NEGATIVE_TERMS,
 ].join(", ");
 
 /** Face & Head only: the shared avoid terms plus the face-specific problems. */
@@ -115,6 +141,7 @@ export function isMorphMode(value: unknown): value is MorphMode {
 export const TALK_PROMPT = [
   "The person in the photo talks naturally to the camera, speaking clearly, with subtle, natural head and facial movement, natural blinking, and small relaxed expressions.",
   "They stay the same person and look exactly the same throughout the clip, with no morphing, no transformation, and no change to their face, body, or identity.",
+  CLOTHING_KEPT_PROMPT,
   "The framing and camera stay steady.",
 ].join(" ");
 
@@ -126,6 +153,7 @@ export const TALK_NEGATIVE_PROMPT = [
   "sunken cheeks, hollow face, caved-in face, gaunt, skeletal",
   "collapsing features, melting features, distorted anatomy, deformed face",
   "blur, distort, low quality",
+  CLOTHING_NEGATIVE_TERMS,
 ].join(", ");
 
 /** The voice line for this clip, or null for a silent clip. */

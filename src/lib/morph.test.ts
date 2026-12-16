@@ -72,7 +72,7 @@ describe("buildMorphInput", () => {
 
     // Motion comes first, and the prompt stays short.
     assert.match(REGION_PROMPTS.torso, /^Slow, continuous physical morph/);
-    assert.ok(REGION_PROMPTS.torso.length < 500, `prompt is ${REGION_PROMPTS.torso.length} chars`);
+    assert.ok(REGION_PROMPTS.torso.length < 800, `prompt is ${REGION_PROMPTS.torso.length} chars`);
     assert.match(REGION_PROMPTS.torso, /torso and arms gradually grow, shrink, stretch, and reshape/);
     assert.match(REGION_PROMPTS.face, /^Gradual, even reshaping of the facial features at a steady pace across the full ten seconds/);
     assert.match(REGION_PROMPTS.face, /head stays still and keeps facing the same direction/);
@@ -90,14 +90,16 @@ describe("buildMorphInput", () => {
     assert.equal(input.cfg_scale, MORPH_CFG_SCALE);
     assert.match(REGION_PROMPTS.hips, /hips and legs gradually grow, shrink, stretch, and reshape/);
     for (const region of ["face", "torso", "hips"] as const) {
-      assert.ok(REGION_PROMPTS[region].length < 600);
-      assert.doesNotMatch(REGION_PROMPTS[region], /curtain|cloth|fabric|clothing|reveal/i);
+      assert.ok(REGION_PROMPTS[region].length < 1100);
+      assert.match(REGION_PROMPTS[region], /fully clothed in the same outfit/);
+      assert.doesNotMatch(REGION_PROMPTS[region], /curtain|outfit reveal/i);
     }
     assert.equal(input.prompt, REGION_PROMPTS.torso);
     assert.match(REGION_PROMPTS.torso, /fully visible and uncovered/);
     assert.match(REGION_PROMPTS.torso, /swaying and jiggling/);
-    // Naming the unwanted reveal in the positive prompt can summon it.
-    assert.doesNotMatch(REGION_PROMPTS.torso, /curtain|cloth|fabric|clothing|reveal/i);
+    assert.match(MORPH_NEGATIVE_PROMPT, /nudity/);
+    assert.match(MORPH_NEGATIVE_PROMPT, /see-through clothing/);
+    assert.match(MORPH_NEGATIVE_PROMPT, /clothing removal/);
 
     assert.match(MORPH_NEGATIVE_PROMPT, /curtain/);
     assert.match(MORPH_NEGATIVE_PROMPT, /clothing pulled open/);

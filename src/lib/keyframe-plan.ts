@@ -1,5 +1,7 @@
 import type { Region } from "@/lib/regions";
 import {
+  CLOTHING_KEPT_PROMPT,
+  CLOTHING_NEGATIVE_TERMS,
   FACE_CFG_SCALE,
   FACE_NEGATIVE_PROMPT,
   MORPH_CFG_SCALE,
@@ -85,6 +87,8 @@ export function keyframeImagePrompt(
     "Shape and size move only that far, evenly.",
     "Keep the same pose, the same camera, the same framing, and the same background as image 1.",
     "The subject stays fully visible and uncovered the whole time.",
+    CLOTHING_KEPT_PROMPT,
+    `Avoid: ${CLOTHING_NEGATIVE_TERMS}.`,
     "One person, one still photo, no text, no extra limbs.",
   ];
   return parts.filter(Boolean).join(" ");
@@ -122,6 +126,7 @@ export function keyframeClipPrompt(region: Region): string {
     CLIP_CHANGE[region],
     "Same pose, locked camera, same framing, same background.",
     "The subject stays fully visible and uncovered the entire time.",
+    CLOTHING_KEPT_PROMPT,
     tail,
     "No sudden snap. Finish on the closing frame.",
   ].join(" ");

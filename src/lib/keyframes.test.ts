@@ -18,7 +18,19 @@ import {
 import { runKeyframePipeline, type ImageGateway } from "./keyframe-run";
 import type { FalGateway, MorphInput, QueueSnapshot } from "./morph";
 
-const REVEAL = /curtain|cloth|fabric|clothing|reveal|jacket/i;
+const REVEAL = /curtain|outfit reveal|jacket opening/i;
+const CLOTHING_TERMS = [
+  "nudity",
+  "nude",
+  "topless",
+  "exposed nipples",
+  "see-through clothing",
+  "wardrobe malfunction",
+  "undressing",
+  "clothing removal",
+  "torn clothing",
+  "lingerie",
+];
 
 describe("keyframe plan", () => {
   it("asks for four evenly spaced stills and keeps the safety filter on", () => {
@@ -66,9 +78,34 @@ describe("keyframe plan", () => {
 
     for (const region of ["face", "torso", "hips"] as const) {
       for (const fraction of KEYFRAME_FRACTIONS) {
-        assert.doesNotMatch(keyframeImagePrompt(region, fraction, true), REVEAL);
-        assert.doesNotMatch(keyframeClipPrompt(region), REVEAL);
-        assert.ok(keyframeClipPrompt(region).length < 600);
+        const still = buildKeyframeImageInput({
+          startUrl: "https://v3.fal.media/a.jpg",
+          endUrl: "https://v3.fal.media/b.jpg",
+          previousUrl: "https://v3.fal.media/prev.jpg",
+          fraction,
+          region,
+        });
+        const clip = buildKeyframeClipInput(
+          "https://v3.fal.media/a.jpg",
+          "https://v3.fal.media/b.jpg",
+          region,
+        );
+        assert.match(still.prompt, /fully clothed in the same outfit/);
+        assert.match(still.prompt, /same coverage and no added skin/);
+        assert.match(clip.prompt, /fully clothed in the same outfit/);
+        assert.match(clip.prompt, /does not slip, tear, open, or turn see-through/);
+        assert.match(keyframeImagePrompt(region, fraction, true), /gradually|evenly|only that far/);
+        assert.match(clip.prompt, /small step|No sudden snap/);
+        assert.doesNotMatch(still.prompt, REVEAL);
+        assert.doesNotMatch(clip.prompt, REVEAL);
+        assert.equal(still.safety_tolerance, "4");
+        assert.equal("enable_safety_checker" in still, false);
+        assert.equal("enable_safety_checker" in clip, false);
+        for (const term of CLOTHING_TERMS) {
+          assert.ok(still.prompt.includes(term), `keyframe prompt missing ${term}`);
+          assert.ok(clip.negative_prompt.includes(term), `clip negative missing ${term}`);
+        }
+        assert.ok(keyframeClipPrompt(region).length < 1100);
       }
     }
   });

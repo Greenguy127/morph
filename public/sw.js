@@ -1,4 +1,4 @@
-const CACHE = "morph-v10";
+const CACHE = "morph-v11";
 const PRECACHE = [
   "/",
   "/manifest.webmanifest",

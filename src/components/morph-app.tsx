@@ -41,6 +41,11 @@ import {
   saveBlob,
 } from "@/lib/last-frame";
 import {
+  SHARE_TOO_LARGE_MESSAGE,
+  morphFileName,
+  shareOrDownload,
+} from "@/lib/share-file";
+import {
   DEFAULT_VOICE,
   VOICE_LINE_LIMITS,
   VOICE_OPTIONS,
@@ -197,6 +202,7 @@ export function MorphApp() {
   const partialBlobs = useRef<string[]>([]);
   const [frameBusy, setFrameBusy] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -320,6 +326,7 @@ export function MorphApp() {
     setPartials([]);
     setPartialSummary(null);
     setFrameError(null);
+    setShareNote(null);
     setProgress({ message: "Waking up the server…", percent: 4 });
 
     const post = () => {
@@ -612,6 +619,58 @@ export function MorphApp() {
     } else {
       setFirstCrop(null);
       setSecondCrop(null);
+    }
+  }
+
+  async function shareBlob(blob: Blob, extension: "mp4" | "jpg") {
+    const filename = morphFileName(extension);
+    const result = await shareOrDownload({
+      blob,
+      filename,
+      canShare(data) {
+        try {
+          return Boolean(navigator.canShare?.(data));
+        } catch {
+          return false;
+        }
+      },
+      share: (data) => navigator.share(data),
+      download: saveBlob,
+    });
+    setShareNote(result === "too-large" ? SHARE_TOO_LARGE_MESSAGE : null);
+  }
+
+  async function shareFromUrl(url: string, extension: "mp4" | "jpg") {
+    setShareNote(null);
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers: passcode ? { "X-Morph-Passcode": passcode } : undefined,
+    });
+    if (!response.ok) {
+      setShareNote("Could not share that file. Try the download.");
+      return;
+    }
+    await shareBlob(await response.blob(), extension);
+  }
+
+  async function shareLastFrame(source: PartialAsset) {
+    setShareNote(null);
+    setFrameBusy(true);
+    try {
+      const blob =
+        source.kind === "image"
+          ? await (
+              await fetch(source.downloadUrl, {
+                cache: "no-store",
+                headers: passcode ? { "X-Morph-Passcode": passcode } : undefined,
+              })
+            ).blob()
+          : await captureVideoLastFrame(source.url);
+      await shareBlob(blob, "jpg");
+    } catch {
+      setShareNote("Could not share that file. Try the download.");
+    } finally {
+      setFrameBusy(false);
     }
   }
 
@@ -1098,24 +1157,32 @@ export function MorphApp() {
                   {partials
                     .filter((item) => item.kind === "image")
                     .map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        onClick={() => void savePartial(item, passcode)}
-                        className="text-left"
-                      >
-                        {item.previewUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={item.previewUrl}
-                            alt={item.label}
-                            className="aspect-square w-full border border-white object-cover"
-                          />
-                        ) : null}
-                        <span className="mt-1 block text-xs text-white/70">
-                          {item.label}
-                        </span>
-                      </button>
+                      <div key={item.label} className="text-left">
+                        <button
+                          type="button"
+                          onClick={() => void savePartial(item, passcode)}
+                          className="w-full text-left"
+                        >
+                          {item.previewUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={item.previewUrl}
+                              alt={item.label}
+                              className="aspect-square w-full border border-white object-cover"
+                            />
+                          ) : null}
+                          <span className="mt-1 block text-xs text-white/70">
+                            {item.label}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mt-1 text-xs text-white underline"
+                          onClick={() => void shareFromUrl(item.downloadUrl, "jpg")}
+                        >
+                          Share
+                        </button>
+                      </div>
                     ))}
                 </div>
               ) : null}
@@ -1132,49 +1199,90 @@ export function MorphApp() {
                       preload="metadata"
                       className="w-full border border-white bg-black"
                     />
-                    <a
-                      className="mt-1 block text-sm text-white underline"
-                      href={item.downloadUrl}
-                      download
-                    >
-                      {item.label}
-                    </a>
+                    <div className="mt-1 flex gap-4 text-sm">
+                      <a className="text-white underline" href={item.downloadUrl} download>
+                        {item.label}
+                      </a>
+                      <button
+                        type="button"
+                        className="text-white underline"
+                        onClick={() => void shareFromUrl(item.downloadUrl, "mp4")}
+                      >
+                        Share
+                      </button>
+                    </div>
                   </div>
                 ))}
               {partials
                 .filter((item) => item.label === "Download what finished")
                 .map((item) => (
-                  <a
-                    key={item.label}
+                  <div key={item.label} className="flex flex-col gap-2">
+                    <a
+                      className={cn(
+                        buttonVariants({
+                          size: "lg",
+                          className: "h-12 w-full text-base",
+                        }),
+                      )}
+                      href={item.downloadUrl}
+                      download
+                    >
+                      Download what finished
+                    </a>
+                    <button
+                      type="button"
+                      className={cn(
+                        buttonVariants({
+                          size: "lg",
+                          className: "h-12 w-full text-base",
+                        }),
+                      )}
+                      onClick={() => void shareFromUrl(item.downloadUrl, "mp4")}
+                    >
+                      Share
+                    </button>
+                  </div>
+                ))}
+              {lastFinishedStill(partials) ? (
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={frameBusy}
                     className={cn(
                       buttonVariants({
                         size: "lg",
                         className: "h-12 w-full text-base",
                       }),
                     )}
-                    href={item.downloadUrl}
-                    download
+                    onClick={() => {
+                      const still = lastFinishedStill(partials);
+                      if (still) void downloadLastFrame(still);
+                    }}
                   >
-                    Download what finished
-                  </a>
-                ))}
-              {lastFinishedStill(partials) ? (
-                <button
-                  type="button"
-                  disabled={frameBusy}
-                  className={cn(
-                    buttonVariants({
-                      size: "lg",
-                      className: "h-12 w-full text-base",
-                    }),
-                  )}
-                  onClick={() => {
-                    const still = lastFinishedStill(partials);
-                    if (still) void downloadLastFrame(still);
-                  }}
-                >
-                  {frameBusy ? "Saving the last frame…" : "Download last frame"}
-                </button>
+                    {frameBusy ? "Saving the last frame…" : "Download last frame"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={frameBusy}
+                    className={cn(
+                      buttonVariants({
+                        size: "lg",
+                        className: "h-12 w-full text-base",
+                      }),
+                    )}
+                    onClick={() => {
+                      const still = lastFinishedStill(partials);
+                      if (still) void shareLastFrame(still);
+                    }}
+                  >
+                    Share
+                  </button>
+                </div>
+              ) : null}
+              {shareNote ? (
+                <p className="text-sm text-white/70" role="status">
+                  {shareNote}
+                </p>
               ) : null}
               {frameError ? (
                 <p className="text-sm text-red-300" role="alert">
@@ -1198,38 +1306,79 @@ export function MorphApp() {
             className="w-full border border-white bg-black"
           />
           <div className="mt-3 flex flex-col gap-2">
-            <a
-              className={cn(
-                buttonVariants({
-                  size: "lg",
-                  className: "h-12 w-full text-base",
-                }),
-              )}
-              href={downloadUrl}
-              download="morph.mp4"
-            >
-              Save video
-            </a>
-            <button
-              type="button"
-              disabled={frameBusy}
-              className={cn(
-                buttonVariants({
-                  size: "lg",
-                  className: "h-12 w-full text-base",
-                }),
-              )}
-              onClick={() =>
-                void downloadLastFrame({
-                  kind: "video",
-                  label: "finished video",
-                  url: videoUrl,
-                  downloadUrl,
-                })
-              }
-            >
-              {frameBusy ? "Saving the last frame…" : "Download last frame"}
-            </button>
+            <div className="flex flex-col gap-2">
+              <a
+                className={cn(
+                  buttonVariants({
+                    size: "lg",
+                    className: "h-12 w-full text-base",
+                  }),
+                )}
+                href={downloadUrl}
+                download="morph.mp4"
+              >
+                Save video
+              </a>
+              <button
+                type="button"
+                className={cn(
+                  buttonVariants({
+                    size: "lg",
+                    className: "h-12 w-full text-base",
+                  }),
+                )}
+                onClick={() => void shareFromUrl(downloadUrl, "mp4")}
+              >
+                Share
+              </button>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={frameBusy}
+                className={cn(
+                  buttonVariants({
+                    size: "lg",
+                    className: "h-12 w-full text-base",
+                  }),
+                )}
+                onClick={() =>
+                  void downloadLastFrame({
+                    kind: "video",
+                    label: "finished video",
+                    url: videoUrl,
+                    downloadUrl,
+                  })
+                }
+              >
+                {frameBusy ? "Saving the last frame…" : "Download last frame"}
+              </button>
+              <button
+                type="button"
+                disabled={frameBusy}
+                className={cn(
+                  buttonVariants({
+                    size: "lg",
+                    className: "h-12 w-full text-base",
+                  }),
+                )}
+                onClick={() =>
+                  void shareLastFrame({
+                    kind: "video",
+                    label: "finished video",
+                    url: videoUrl,
+                    downloadUrl,
+                  })
+                }
+              >
+                Share
+              </button>
+            </div>
+            {shareNote ? (
+              <p className="text-sm text-white/70" role="status">
+                {shareNote}
+              </p>
+            ) : null}
             {frameError && partials.length === 0 ? (
               <p className="text-sm text-red-300" role="alert">
                 {frameError}
