@@ -5,9 +5,9 @@ import { describe, it } from "node:test";
 describe("service worker", () => {
   const source = readFileSync(new URL("./sw.js", import.meta.url), "utf8");
 
-  it("uses the morph-v11 cache name", () => {
-    assert.match(source, /const CACHE = "morph-v11"/);
-    assert.equal(source.includes("morph-v10"), false);
+  it("uses the morph-v12 cache name", () => {
+    assert.match(source, /const CACHE = "morph-v12"/);
+    assert.equal(source.includes("morph-v11"), false);
   });
 
   it("never intercepts /api/ requests", () => {

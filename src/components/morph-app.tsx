@@ -41,8 +41,10 @@ import {
   saveBlob,
 } from "@/lib/last-frame";
 import {
+  LINK_COPIED_MESSAGE,
   SHARE_TOO_LARGE_MESSAGE,
   morphFileName,
+  shareApp,
   shareOrDownload,
 } from "@/lib/share-file";
 import {
@@ -162,6 +164,34 @@ async function savePartial(
   URL.revokeObjectURL(objectUrl);
 }
 
+function AppHeader({
+  note,
+  onShare,
+}: {
+  note: string | null;
+  onShare: () => void;
+}) {
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
+        <button
+          type="button"
+          onClick={onShare}
+          className="h-11 shrink-0 border border-white px-3 text-sm"
+        >
+          Share app
+        </button>
+      </div>
+      {note ? (
+        <p className="mt-2 text-sm text-white/80" role="status">
+          {note}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function takeEvents(buffer: string, onEvent: (payload: SsePayload) => void) {
   const chunks = buffer.split("\n\n");
   const rest = chunks.pop() ?? "";
@@ -203,6 +233,7 @@ export function MorphApp() {
   const [frameBusy, setFrameBusy] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const [linkNote, setLinkNote] = useState<string | null>(null);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
   const [firstCrop, setFirstCrop] = useState<NormCrop | null>(null);
@@ -699,21 +730,31 @@ export function MorphApp() {
       setFirstCrop(presetCrop("face", firstSize));
   }
 
+  async function shareTheApp() {
+    const result = await shareApp({
+      origin: location.origin,
+      share:
+        typeof navigator.share === "function"
+          ? (data) => navigator.share(data)
+          : undefined,
+      copy: (url) => navigator.clipboard.writeText(url),
+    });
+    setLinkNote(result === "copied" ? LINK_COPIED_MESSAGE : null);
+  }
+
   const shell =
     "mx-auto flex w-full max-w-md flex-1 flex-col px-5 pt-[max(1.75rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]";
 
+  const header = <AppHeader note={linkNote} onShare={() => void shareTheApp()} />;
+
   if (passcode === null) {
-    return (
-      <main className={shell}>
-        <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
-      </main>
-    );
+    return <main className={shell}>{header}</main>;
   }
 
   if (!passcode) {
     return (
       <main className={shell}>
-        <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
+        {header}
         <p className="mt-2 text-sm text-white/70">
           Enter the access code to continue.
         </p>
@@ -762,7 +803,7 @@ export function MorphApp() {
 
   return (
     <main className={shell}>
-      <h1 className="text-2xl font-semibold tracking-tight">Morph</h1>
+      {header}
       <p className="mt-2 text-sm text-white/70">
         {talkMode
           ? "One photo. The person speaks your line."

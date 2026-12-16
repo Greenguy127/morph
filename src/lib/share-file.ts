@@ -51,6 +51,42 @@ export async function shareOrDownload(options: {
   }
 }
 
+export const APP_SHARE_TITLE = "Morph";
+export const APP_SHARE_TEXT = "Open Morph";
+export const LINK_COPIED_MESSAGE = "Link copied";
+
+/** The public site only. Path, query, and hash are dropped, so a passcode cannot ride along. */
+export function appShareData(origin: string): {
+  title: typeof APP_SHARE_TITLE;
+  text: typeof APP_SHARE_TEXT;
+  url: string;
+} {
+  const url = new URL(origin).origin;
+  return { title: APP_SHARE_TITLE, text: APP_SHARE_TEXT, url };
+}
+
+export async function shareApp(options: {
+  origin: string;
+  share?: (data: {
+    title: string;
+    text: string;
+    url: string;
+  }) => Promise<void>;
+  copy?: (url: string) => Promise<void>;
+}): Promise<"shared" | "copied" | "cancelled"> {
+  const data = appShareData(options.origin);
+  if (options.share) {
+    try {
+      await options.share(data);
+      return "shared";
+    } catch (error) {
+      if (isShareCancel(error)) return "cancelled";
+    }
+  }
+  await options.copy?.(data.url);
+  return "copied";
+}
+
 function isShareCancel(error: unknown): boolean {
   return (
     (typeof DOMException !== "undefined" &&
