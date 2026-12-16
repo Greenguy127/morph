@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   CREDITS_MESSAGE,
+  FAL_BILLING_URL,
   logFailure,
   mapProviderError,
   safeReason,
@@ -29,6 +30,7 @@ describe("error messages", () => {
   it("maps the exhausted-balance lock to the credits message", () => {
     assert.equal(toClientMessage(locked), CREDITS_MESSAGE);
     const mapped = mapProviderError(locked);
+    assert.equal(FAL_BILLING_URL, "https://fal.ai/dashboard/billing");
     assert.equal(mapped.kind, "credits");
     assert.equal(mapped.message, CREDITS_MESSAGE);
     assert.equal(

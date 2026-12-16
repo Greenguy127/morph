@@ -79,6 +79,10 @@ describe("shareApp", () => {
       "utf8",
     );
     assert.match(source, /Share app/);
+    assert.match(source, /FAL_BILLING_URL/);
+    assert.match(source, /target="_blank"/);
+    assert.match(source, /rel="noopener noreferrer"/);
+    assert.match(source, /Add credits/);
     assert.match(source, /origin: location\.origin/);
     assert.equal((source.match(/\{header\}/g) ?? []).length, 3);
     assert.match(source, /if \(!passcode\) \{[\s\S]{0,240}\{header\}/);

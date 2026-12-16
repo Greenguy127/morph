@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { CREDITS_MESSAGE, FAL_BILLING_URL } from "@/lib/errors";
 import {
   isNoResponseNetworkError,
   reachServerMessage,
@@ -186,6 +187,43 @@ function pendingSlots(count: number): null[] {
   return Array.from({ length: count }, () => null);
 }
 
+function ErrorLine({ message }: { message: string }) {
+  return (
+    <p className="text-sm text-red-300" role="alert">
+      {message}
+      {message === CREDITS_MESSAGE ? (
+        <>
+          {" "}
+          <a
+            href={FAL_BILLING_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline"
+          >
+            Open billing
+          </a>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+function AddCreditsLink({ className }: { className?: string }) {
+  return (
+    <a
+      href={FAL_BILLING_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={
+        className ??
+        "mt-3 flex h-12 w-full items-center justify-center border border-white text-base"
+      }
+    >
+      Add credits
+    </a>
+  );
+}
+
 function AppHeader({
   note,
   onShare,
@@ -205,6 +243,7 @@ function AppHeader({
           Share app
         </button>
       </div>
+      <AddCreditsLink />
       {note ? (
         <p className="mt-2 text-sm text-white/80" role="status">
           {note}
@@ -963,9 +1002,9 @@ export function MorphApp() {
           </Button>
         </form>
         {error ? (
-          <p className="mt-4 text-sm text-red-300" role="alert">
-            {error}
-          </p>
+          <div className="mt-4">
+            <ErrorLine message={error} />
+          </div>
         ) : null}
       </main>
     );
@@ -1374,9 +1413,7 @@ export function MorphApp() {
 
       {error ? (
         <div className="mt-4">
-          <p className="text-sm text-red-300" role="alert">
-            {error}
-          </p>
+          <ErrorLine message={error} />
           {partialSummary ? (
             <p className="mt-3 text-sm text-white/80">{partialSummary}</p>
           ) : null}
