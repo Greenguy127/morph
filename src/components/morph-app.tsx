@@ -30,9 +30,11 @@ import {
 } from "@/lib/morph";
 import {
   KEYFRAME_LENGTH_NOTE,
+  estimatePromptVideoUsd,
   estimateTransformUsd,
   formatUsd,
 } from "@/lib/cost";
+import { PROMPT_MAX_CHARS, peopleLabel } from "@/lib/prompt-video";
 import type { PartialAsset } from "@/lib/partials";
 import { buildTimeline } from "@/lib/scrubber";
 import {
@@ -65,10 +67,18 @@ const VOICE_KEY = "morph-voice";
 const MODE_KEY = "morph-mode";
 const FRAMING_KEY = "morph-talk-framing";
 
-const MODE_OPTIONS: { value: MorphMode; label: string }[] = [
+type AppMode = MorphMode | "prompt";
+
+const MODE_OPTIONS: { value: AppMode; label: string }[] = [
   { value: "transform", label: "Transform" },
   { value: "talk", label: "Talk only" },
+  { value: "prompt", label: "Prompt video" },
 ];
+
+type VideoSlot = {
+  file: File;
+  previewUrl: string;
+};
 
 type TalkFraming = "asis" | "face";
 const FRAMING_OPTIONS: { value: TalkFraming; label: string }[] = [
@@ -222,7 +232,13 @@ export function MorphApp() {
   );
   const [voiceLine, setVoiceLine] = useState("");
   const [voice, setVoice] = useState<VoiceOption>(DEFAULT_VOICE);
-  const [mode, setMode] = useState<MorphMode>(DEFAULT_MORPH_MODE);
+  const [mode, setMode] = useState<AppMode>(DEFAULT_MORPH_MODE);
+  const [promptText, setPromptText] = useState("");
+  const [promptVideos, setPromptVideos] = useState<(VideoSlot | null)[]>([
+    null,
+    null,
+  ]);
+  const [permission, setPermission] = useState(false);
   const [framing, setFraming] = useState<TalkFraming>("asis");
   const [smooth, setSmooth] = useState(true);
   const [scrub, setScrub] = useState<ScrubModel | null>(null);
@@ -247,7 +263,7 @@ export function MorphApp() {
     const savedVoice = localStorage.getItem(VOICE_KEY);
     if (isVoiceOption(savedVoice)) setVoice(savedVoice);
     const savedMode = localStorage.getItem(MODE_KEY);
-    if (isMorphMode(savedMode)) setMode(savedMode);
+    if (isMorphMode(savedMode) || savedMode === "prompt") setMode(savedMode);
     const savedFraming = localStorage.getItem(FRAMING_KEY);
     if (savedFraming === "asis" || savedFraming === "face")
       setFraming(savedFraming);
@@ -621,7 +637,133 @@ export function MorphApp() {
     }
   }
 
+  const promptMode = mode === "prompt";
   const talkMode = mode === "talk";
+  const attachedPromptVideos = promptVideos.filter(
+    (slot): slot is VideoSlot => slot !== null,
+  );
+  const promptEstimate = estimatePromptVideoUsd({
+    duration,
+    videoCount: attachedPromptVideos.length,
+  });
+  const canGeneratePrompt =
+    promptText.trim().length > 0 &&
+    promptText.trim().length <= PROMPT_MAX_CHARS &&
+    (attachedPromptVideos.length === 0 || permission) &&
+    !busy;
+
+  function choosePromptVideo(index: 0 | 1, file: File | null) {
+    setPromptVideos((current) => {
+      const next = current.slice();
+      const previous = next[index];
+      if (previous) URL.revokeObjectURL(previous.previewUrl);
+      next[index] = file
+        ? { file, previewUrl: URL.createObjectURL(file) }
+        : null;
+      return next;
+    });
+    if (!file) setPermission(false);
+    setError(null);
+  }
+
+  async function generatePromptVideo() {
+    if (!canGeneratePrompt) return;
+    setBusy(true);
+    setError(null);
+    setVideoUrl(null);
+    setDownloadUrl(null);
+    setScrub(null);
+    setPartials([]);
+    setPartialSummary(null);
+    setFrameError(null);
+    setShareNote(null);
+    setProgress({ message: "Waking up the server…", percent: 4 });
+    const authHeaders = passcode
+      ? { "X-Morph-Passcode": passcode }
+      : undefined;
+    try {
+      const awake = await waitForHealth();
+      if (!awake) {
+        setProgress(null);
+        setError(reachServerMessage());
+        return;
+      }
+      const body = new FormData();
+      body.set("prompt", promptText.trim());
+      body.set("duration", duration);
+      attachedPromptVideos.forEach((slot, index) => {
+        body.set(`video${index + 1}`, slot.file);
+      });
+      if (attachedPromptVideos.length > 0) body.set("permission", "1");
+      const response = await fetch("/api/prompt-video", {
+        method: "POST",
+        body,
+        cache: "no-store",
+        headers: authHeaders,
+      });
+      if (response.status === 401) {
+        localStorage.removeItem(PASSCODE_KEY);
+        setPasscode("");
+        throw new Error("Enter the access code first.");
+      }
+      const started = (await response.json()) as {
+        jobId?: unknown;
+        error?: unknown;
+      };
+      if (!response.ok || typeof started.jobId !== "string") {
+        throw new Error(
+          typeof started.error === "string"
+            ? started.error
+            : "The video failed. Try again in a moment.",
+        );
+      }
+      while (true) {
+        const polled = await fetch(`/api/transform/jobs/${started.jobId}`, {
+          cache: "no-store",
+          headers: authHeaders,
+        });
+        if (polled.status === 401) {
+          localStorage.removeItem(PASSCODE_KEY);
+          setPasscode("");
+          throw new Error("Enter the access code first.");
+        }
+        const data = (await polled.json()) as JobPayload;
+        if (!polled.ok) {
+          throw new Error(
+            data.error || "The video failed. Try again in a moment.",
+          );
+        }
+        if (data.message) {
+          setProgress({ message: data.message, percent: data.percent ?? 0 });
+        }
+        if (data.status === "complete" && data.videoUrl && data.downloadUrl) {
+          setProgress(null);
+          setVideoUrl(data.videoUrl);
+          setDownloadUrl(data.downloadUrl);
+          return;
+        }
+        if (data.status === "error") {
+          setProgress(null);
+          setError(data.error || "The video failed. Try again in a moment.");
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    } catch (caught) {
+      setProgress(null);
+      if (isNoResponseNetworkError(caught)) {
+        setError(reachServerMessage());
+      } else {
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : "The video failed. Try again in a moment.",
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
   const ready = talkMode ? Boolean(first) : Boolean(first && second);
   // Talk only with Face close-up shows a crop box on photo 1.
   const showFirstCrop = talkMode ? framing === "face" : Boolean(region);
@@ -638,7 +780,7 @@ export function MorphApp() {
     keyframes: true,
   });
 
-  function chooseMode(next: MorphMode) {
+  function chooseMode(next: AppMode) {
     if (busy || next === mode) return;
     setMode(next);
     localStorage.setItem(MODE_KEY, next);
@@ -805,15 +947,17 @@ export function MorphApp() {
     <main className={shell}>
       {header}
       <p className="mt-2 text-sm text-white/70">
-        {talkMode
-          ? "One photo. The person speaks your line."
-          : "Two photos. The first becomes the second."}
+        {promptMode
+          ? "Type a prompt. Add up to two videos if the people should look and sound like someone."
+          : talkMode
+            ? "One photo. The person speaks your line."
+            : "Two photos. The first becomes the second."}
       </p>
 
       <div
         role="radiogroup"
         aria-label="Mode"
-        className="mt-6 grid grid-cols-2 border border-white"
+        className="mt-6 grid grid-cols-3 border border-white"
       >
         {MODE_OPTIONS.map((option, index) => {
           const selected = mode === option.value;
@@ -826,8 +970,8 @@ export function MorphApp() {
               disabled={busy}
               onClick={() => chooseMode(option.value)}
               className={cn(
-                "h-12 text-base disabled:opacity-60",
-                index === 1 && "border-l border-white",
+                "h-12 px-1 text-sm disabled:opacity-60",
+                index > 0 && "border-l border-white",
                 selected ? "bg-white text-black" : "bg-black text-white",
               )}
             >
@@ -837,6 +981,85 @@ export function MorphApp() {
         })}
       </div>
 
+      {promptMode ? (
+        <div className="mt-6">
+          <label className="mb-2 block text-sm text-white/70" htmlFor="prompt-video-text">
+            Prompt
+          </label>
+          <textarea
+            id="prompt-video-text"
+            value={promptText}
+            maxLength={PROMPT_MAX_CHARS}
+            disabled={busy}
+            onChange={(event) => setPromptText(event.target.value)}
+            rows={5}
+            className="w-full border border-white bg-black px-3 py-2 text-base text-white outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          />
+          <p className="mt-3 text-sm text-white/80">
+            {peopleLabel(attachedPromptVideos.length)}
+          </p>
+          <p className="mt-2 text-sm text-white/60">
+            {attachedPromptVideos.length === 0
+              ? "No reference videos. Sound and voices are generated from the prompt, so voices are approximate."
+              : "Each video is treated as one person. A clip of at least 5 seconds with clear speech can clone that voice. Shorter or silent clips keep the look, and the voice is approximate."}
+          </p>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            {([0, 1] as const).map((index) => {
+              const slot = promptVideos[index];
+              return (
+                <div key={index} className="border border-white p-2">
+                  <p className="mb-2 text-sm text-white/70">Video {index + 1}</p>
+                  {slot ? (
+                    <video
+                      src={slot.previewUrl}
+                      controls
+                      playsInline
+                      className="aspect-[3/4] w-full bg-black object-cover"
+                    />
+                  ) : (
+                    <label className="flex aspect-[3/4] cursor-pointer items-center justify-center border border-white/40 text-sm text-white/70">
+                      Add video
+                      <input
+                        type="file"
+                        accept="video/*"
+                        disabled={busy}
+                        className="sr-only"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0] ?? null;
+                          event.target.value = "";
+                          if (file) choosePromptVideo(index, file);
+                        }}
+                      />
+                    </label>
+                  )}
+                  {slot ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className="mt-2 h-11 w-full border border-white text-sm"
+                      onClick={() => choosePromptVideo(index, null)}
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+          {attachedPromptVideos.length > 0 ? (
+            <label className="mt-4 flex items-start gap-3 text-sm text-white/80">
+              <input
+                type="checkbox"
+                checked={permission}
+                disabled={busy}
+                onChange={(event) => setPermission(event.target.checked)}
+                className="mt-1 h-4 w-4"
+              />
+              <span>I have permission from the people in these videos</span>
+            </label>
+          ) : null}
+        </div>
+      ) : (
       <div
         className={cn("mt-6 flex items-center", talkMode && "mx-auto w-2/3")}
       >
@@ -905,8 +1128,9 @@ export function MorphApp() {
           </>
         )}
       </div>
+      )}
 
-      {talkMode ? (
+      {talkMode && !promptMode ? (
         <div className="mt-6">
           <p id="framing-label" className="mb-2 text-sm text-white/70">
             Framing
@@ -980,9 +1204,16 @@ export function MorphApp() {
                     selected ? "text-black/60" : "text-white/60",
                   )}
                 >
-                  {smoothOn
-                    ? `15s · ${formatUsd(smoothEstimate.usd)}`
-                    : formatUsd(single.usd)}
+                  {promptMode
+                    ? formatUsd(
+                        estimatePromptVideoUsd({
+                          duration: option.value,
+                          videoCount: attachedPromptVideos.length,
+                        }).usd,
+                      )
+                    : smoothOn
+                      ? `15s · ${formatUsd(smoothEstimate.usd)}`
+                      : formatUsd(single.usd)}
                 </span>
               </button>
             );
@@ -990,7 +1221,11 @@ export function MorphApp() {
         </div>
       </div>
 
-      {talkMode ? null : (
+      {promptMode && promptEstimate.lengthNote ? (
+        <p className="mt-2 text-sm text-white/60">{promptEstimate.lengthNote}</p>
+      ) : null}
+
+      {talkMode || promptMode ? null : (
         <div className="mt-6">
           <button
             type="button"
@@ -1024,6 +1259,7 @@ export function MorphApp() {
         </div>
       )}
 
+      {promptMode ? null : (
       <div className="mt-6">
         <div className="mb-2 flex items-baseline justify-between">
           <label htmlFor="voice-line" className="text-sm text-white/70">
@@ -1100,8 +1336,30 @@ export function MorphApp() {
           </div>
         ) : null}
       </div>
+      )}
 
-      {talkMode ? (
+      {promptMode ? (
+        <>
+          <Button
+            type="button"
+            size="lg"
+            disabled={!canGeneratePrompt}
+            className="mt-6 h-12 w-full border-white bg-white text-base text-black"
+            onClick={() => void generatePromptVideo()}
+          >
+            {busy ? "Generating" : "Generate"}
+          </Button>
+          {!busy ? (
+            <p className="mt-3 text-center text-sm text-white/60">
+              {!promptText.trim()
+                ? "Type a prompt to start."
+                : attachedPromptVideos.length > 0 && !permission
+                  ? "Confirm permission from the people in the videos."
+                  : `${duration}s · ${formatUsd(promptEstimate.usd)}`}
+            </p>
+          ) : null}
+        </>
+      ) : talkMode ? (
         <>
           <Button
             type="button"

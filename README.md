@@ -79,6 +79,14 @@ Cropping is done by the user with preset starting boxes, not by a detection mode
 
 Each region has its own short prompt that leads with the motion (facial features and head shape for Face & Head; torso and arms, or hips and legs, growing and reshaping for the others). The negative prompt is shared.
 
+## Prompt video
+
+**Prompt video** makes a new clip from a typed prompt. You can attach up to two videos. Each video is treated as one person. The server trims each clip to at most 8 seconds with ffmpeg, sends it to `kling/v4/reference-to-video` as a video element, and, when the prepared clip is at least 5 seconds and has audio, clones that voice with `fal-ai/kling-video/create-voice` and binds it to the person. If a clip is shorter, silent, or the clone fails, the video still uses the person's appearance and the voice is approximate.
+
+On 2026-12-21 fal priced 720p Kling 4.0 reference-to-video at $0.157 per second with no reference video ($0.79 for 5 seconds, $1.57 for 10 seconds). With reference videos the rate is $0.094 per output second plus $0.094 per input second. The page prices each attached clip at 8 seconds and adds $0.007 per cloned voice, so two videos are up to about $1.99 for 5 seconds and $2.46 for 10 seconds. The prompt is checked with the same free moderation as voice lines before any paid call. The finished file gets the same AI mark, and Save, Share, and Download last frame work as they do for other clips.
+
+The Docker image already includes ffmpeg. No new environment variable is required beyond `FAL_KEY`.
+
 ## Scripts
 
 ```bash

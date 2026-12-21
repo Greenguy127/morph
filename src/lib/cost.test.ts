@@ -9,6 +9,7 @@ import {
   NANO_BANANA_OUTPUT_IMAGE_TOKEN_NANO,
   NANO_BANANA_OUTPUT_TEXT_TOKEN_NANO,
   NANO_BANANA_OUTPUT_TEXT_TOKENS,
+  estimatePromptVideoUsd,
   estimateTransformUsd,
   formatUsd,
   inbetweenNano,
@@ -35,6 +36,22 @@ describe("estimateTransformUsd", () => {
     assert.equal(
       estimateTransformUsd({ duration: "10", audio: true, keyframes: false }).usd,
       1.68,
+    );
+    assert.equal(
+      estimatePromptVideoUsd({ duration: "5", videoCount: 0 }).usd,
+      0.79,
+    );
+    assert.equal(
+      estimatePromptVideoUsd({ duration: "10", videoCount: 0 }).usd,
+      1.57,
+    );
+    assert.equal(
+      estimatePromptVideoUsd({ duration: "5", videoCount: 2 }).usd,
+      1.99,
+    );
+    assert.equal(
+      estimatePromptVideoUsd({ duration: "10", videoCount: 2 }).usd,
+      2.46,
     );
     assert.equal(formatUsd(0.56), "about $0.56");
     assert.equal(formatUsd(1.68), "about $1.68");

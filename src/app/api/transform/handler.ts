@@ -40,6 +40,7 @@ import {
   KEYFRAME_CLIP_COUNT,
   KEYFRAME_INBETWEEN_COUNT,
 } from "@/lib/keyframe-plan";
+import { enqueueJob } from "@/lib/job-queue";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -122,18 +123,6 @@ function checkFile(file: FormDataEntryValue | null, label: "1" | "2") {
     return "Choose a photo.";
   }
   return null;
-}
-
-/**
- * One transform at a time per server process. Render's free plan has 512 MB,
- * and each job holds decoded photos plus an ffmpeg watermark pass.
- */
-let jobChain: Promise<unknown> = Promise.resolve();
-
-function enqueueJob<T>(job: () => Promise<T>): Promise<T> {
-  const turn = jobChain.then(job, job);
-  jobChain = turn.catch(() => undefined);
-  return turn;
 }
 
 export async function handleTransform(

@@ -106,6 +106,40 @@ export function estimateTransformUsd(options: {
   };
 }
 
+/**
+ * Kling 4.0 reference-to-video at 720p, fal estimate_cost on 2026-12-21.
+ * With no reference video: $0.157 per output second.
+ * With a reference video: $0.094 per output second and $0.094 per input second.
+ * The page prices each attached clip at the 8 second element maximum.
+ * Voice cloning is $0.007 per voice (catalog price; request estimates are unavailable).
+ */
+export const PROMPT_VIDEO_PLAIN_NANO_PER_SECOND = 157_000_000;
+export const PROMPT_VIDEO_REF_NANO_PER_SECOND = 94_000_000;
+export const PROMPT_VOICE_NANO = 7_000_000;
+export const PROMPT_VIDEO_REF_SECONDS = 8;
+
+export function estimatePromptVideoUsd(options: {
+  duration: MorphDuration;
+  videoCount: number;
+}): CostEstimate {
+  const seconds = Number(options.duration);
+  const videos = Math.max(0, Math.min(2, options.videoCount));
+  const nano =
+    videos === 0
+      ? seconds * PROMPT_VIDEO_PLAIN_NANO_PER_SECOND
+      : seconds * PROMPT_VIDEO_REF_NANO_PER_SECOND +
+        videos * PROMPT_VIDEO_REF_SECONDS * PROMPT_VIDEO_REF_NANO_PER_SECOND +
+        videos * PROMPT_VOICE_NANO;
+  return {
+    usd: centsToUsd(nanoToCentsUp(nano)),
+    seconds,
+    lengthNote:
+      videos > 0
+        ? "Up to 8 seconds from each attached video, plus voice cloning when the clip has enough speech."
+        : undefined,
+  };
+}
+
 export function formatUsd(amount: number): string {
   return `about $${amount.toFixed(2)}`;
 }

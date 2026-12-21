@@ -18,6 +18,9 @@ export type SafetyStage =
   | { type: "video" }
   | { type: "talk" }
   | { type: "voice" }
+  | { type: "prompt" }
+  | { type: "prompt-video" }
+  | { type: "clone"; index: number; total: number }
   | { type: "other"; name: string };
 
 export class MorphError extends Error {
@@ -157,6 +160,9 @@ function unmappedMessage(error: unknown): string {
 export const VOICE_BLOCKED_MESSAGE =
   "The voice line was blocked by moderation. Try different wording.";
 
+export const PROMPT_BLOCKED_MESSAGE =
+  "That prompt was blocked by moderation. Try different wording.";
+
 /** Plain text for the screen. The stage is the only thing that changes. */
 export function safetyMessage(stage: SafetyStage): string {
   switch (stage.type) {
@@ -170,6 +176,12 @@ export function safetyMessage(stage: SafetyStage): string {
       return "Blocked by the video safety filter during Talk only. Try different photos.";
     case "voice":
       return VOICE_BLOCKED_MESSAGE;
+    case "prompt":
+      return PROMPT_BLOCKED_MESSAGE;
+    case "prompt-video":
+      return "Blocked by the video safety filter. Try a different prompt or different videos.";
+    case "clone":
+      return `Blocked by the safety filter while cloning the voice from video ${stage.index} of ${stage.total}. Try a different video.`;
     case "other":
       return `Blocked by the safety filter during ${stage.name}. Try different photos.`;
   }
@@ -188,6 +200,12 @@ export function safetyStageLabel(stage: SafetyStage): string {
       return "talk";
     case "voice":
       return "voice";
+    case "prompt":
+      return "prompt";
+    case "prompt-video":
+      return "prompt-video";
+    case "clone":
+      return `clone ${stage.index}/${stage.total}`;
     case "other":
       return stage.name;
   }
