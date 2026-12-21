@@ -1,5 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   ImagePrepareError,
@@ -34,7 +34,15 @@ import {
 } from "@/lib/voice-line";
 import { checkVoiceLine } from "@/lib/voice-moderation";
 import { isRegion, parseCrop, presetCrop, type Region } from "@/lib/regions";
+import {
+  jobsRoot,
+  ledgerOf,
+  writeCheckpoint,
+  type FrameLedger,
+  type JobCheckpoint,
+} from "@/lib/checkpoint";
 import { createTransformJob } from "@/lib/jobs";
+import { sendPush } from "@/lib/notify";
 import { describePartials, type PartialAsset } from "@/lib/partials";
 import {
   KEYFRAME_CLIP_COUNT,
@@ -56,6 +64,8 @@ export type TransformDeps = {
     voice: MorphVoice;
     onProgress: (update: ProgressUpdate) => void;
     signal: AbortSignal;
+    resumeRequestId?: string;
+    onSubmitted?: (requestId: string) => Promise<void> | void;
   }) => Promise<string>;
   /** Streams the provider video to `destPath`. */
   download: (url: string, destPath: string) => Promise<unknown>;
@@ -79,7 +89,7 @@ export type TransformDeps = {
     signal?: AbortSignal;
   }) => Promise<void>;
   /**
-   * Smooth keyframes: four in-between stills, five clips, one joined file.
+   * Smooth keyframes: in-between stills, one clip between each pair, one joined file.
    * Returns the path of the joined mp4 inside `workDir`.
    */
   runKeyframes?: (args: {
@@ -91,6 +101,8 @@ export type TransformDeps = {
     onProgress: (update: ProgressUpdate) => void;
     onKeyframe: (index: number, filePath: string) => void | Promise<void>;
     onClip: (index: number, filePath: string) => void | Promise<void>;
+    recall?: FrameLedger;
+    saveRecall?: (ledger: FrameLedger) => Promise<void>;
   }) => Promise<string>;
   /** Reserves the on-disk slot for the finished video. */
   reserve: () => Promise<{
@@ -213,7 +225,7 @@ export async function handleTransform(
     );
   }
   let voice: MorphVoice = null;
-  // Smooth mode stays silent. A voice line would be repeated or split across five clips.
+  // Smooth mode stays silent. A voice line would be repeated or split across every clip.
   if (keyframes) {
     voice = null;
   } else if (talk && !voiceText) {
@@ -245,155 +257,197 @@ export async function handleTransform(
     });
   }
 
-  const encoder = new TextEncoder();
-  let closed = false;
-  const stream = new ReadableStream({
-    async start(controller) {
-      const send = (payload: unknown) => {
-        if (closed) return;
-        controller.enqueue(
-          encoder.encode(`data: ${JSON.stringify(payload)}\n\n`),
+  return startClipJob({
+    image1: image1 as File,
+    image2: talk ? undefined : (image2 as File),
+    mode,
+    region,
+    framing,
+    duration,
+    voice,
+    crop1: form.get("crop1"),
+    crop2: form.get("crop2"),
+    deps,
+  });
+}
+
+/**
+ * Single clip and Talk only. Returns immediately. Closing the tab does not
+ * abort the provider request.
+ */
+async function startClipJob(options: {
+  image1: File;
+  image2?: File;
+  mode: MorphMode;
+  region: Region;
+  framing: "asis" | "face";
+  duration: MorphDuration;
+  voice: MorphVoice;
+  crop1: FormDataEntryValue | null;
+  crop2: FormDataEntryValue | null;
+  deps: TransformDeps;
+}): Promise<Response> {
+  const { image1, image2, mode, region, framing, duration, voice, crop1, crop2, deps } =
+    options;
+  const talk = mode === "talk";
+  const id = randomUUID();
+  const workDir = path.join(jobsRoot(), id);
+  try {
+    await mkdir(workDir, { recursive: true });
+    await writeFile(
+      path.join(workDir, "upload-1"),
+      Buffer.from(await image1.arrayBuffer()),
+    );
+    if (image2) {
+      await writeFile(
+        path.join(workDir, "upload-2"),
+        Buffer.from(await image2.arrayBuffer()),
+      );
+    }
+  } catch {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+    return jsonError(400, "Could not read those photos. Try again.");
+  }
+
+  const checkpoint: JobCheckpoint = {
+    version: 1,
+    id,
+    kind: "clip",
+    status: "running",
+    message: talk ? "Preparing the photo" : "Cropping both photos to the chosen area",
+    percent: 8,
+    region,
+    mode,
+    duration,
+    voice,
+    framing,
+    stillUrls: [],
+  };
+  await writeCheckpoint(workDir, checkpoint);
+  const job = createTransformJob(workDir, id);
+
+  void enqueueJob(async () => {
+    let slot: Awaited<ReturnType<TransformDeps["reserve"]>> | undefined;
+    try {
+      job.update(checkpoint.message, 10);
+      let startFrame: File;
+      let endFrame: File | undefined;
+      if (talk && framing === "asis") {
+        const whole = await prepareFrame(
+          await readFile(path.join(workDir, "upload-1")),
         );
-      };
-      let workDir: string | undefined;
-      let slot: Awaited<ReturnType<TransformDeps["reserve"]>> | undefined;
-      const ping = setInterval(() => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(": ping\n\n"));
-        } catch {
-          /* The client hung up. */
-        }
-      }, 15000);
-
-      try {
-        await enqueueJob(async () => {
-          send({
-            type: "progress",
-            message: talk
-              ? "Preparing the photo"
-              : "Cropping both photos to the chosen area",
-            percent: 10,
-          });
-          let startFrame: File;
-          let endFrame: File | undefined;
-          try {
-            if (talk && framing === "asis") {
-              // Whole photo, only resized or padded to Kling's size limits.
-              const whole = await prepareFrame(
-                Buffer.from(await (image1 as File).arrayBuffer()),
-              );
-              startFrame = new File([new Uint8Array(whole)], "start.jpg", {
-                type: "image/jpeg",
-              });
-            } else if (talk) {
-              // Face close-up: the user's box, or the Face & Head preset.
-              const startImage = await orientImage(
-                Buffer.from(await (image1 as File).arrayBuffer()),
-              );
-              const startCrop =
-                parseCrop(form.get("crop1")) ?? presetCrop("face", startImage);
-              const startCut = await extractCrop(
-                startImage,
-                cropToPixels(startCrop, startImage),
-              );
-              startFrame = new File([new Uint8Array(startCut)], "start.jpg", {
-                type: "image/jpeg",
-              });
-            } else {
-              const frames = await regionFrames(
-                Buffer.from(await (image1 as File).arrayBuffer()),
-                Buffer.from(await (image2 as File).arrayBuffer()),
-                region,
-                form.get("crop1"),
-                form.get("crop2"),
-              );
-              startFrame = new File([new Uint8Array(frames.start)], "start.jpg", {
-                type: "image/jpeg",
-              });
-              endFrame = new File([new Uint8Array(frames.end)], "end.jpg", {
-                type: "image/jpeg",
-              });
-            }
-          } catch (error) {
-            if (error instanceof ImagePrepareError) {
-              send({ type: "error", message: error.message });
-              return;
-            }
-            throw error;
-          }
-
-          send({
-            type: "progress",
-            message: talk ? "Uploading the photo" : "Uploading both photos",
-            percent: 12,
-          });
-          const providerUrl = await deps.run({
-            start: startFrame,
-            end: endFrame,
-            mode,
-            region,
-            duration,
-            voice,
-            signal: request.signal,
-            onProgress: (update) => send({ type: "progress", ...update }),
-          });
-
-          if (request.signal.aborted) return;
-
-          send({
-            type: "progress",
-            message: "Adding the AI mark",
-            percent: 90,
-          });
-          workDir = await mkdtemp(path.join(tmpdir(), "morph-job-"));
-          const rawPath = path.join(workDir, "provider.mp4");
-          await deps.download(providerUrl, rawPath);
-          slot = await deps.reserve();
-          await deps.watermark(rawPath, slot.partPath, request.signal);
-          await rm(rawPath, { force: true });
-          if (request.signal.aborted) {
-            await slot.abort();
-            return;
-          }
-          await slot.commit();
-          const id = slot.id;
-          slot = undefined;
-          send({
-            type: "complete",
-            videoUrl: `/api/videos/${id}`,
-            downloadUrl: `/api/videos/${id}?download=1`,
-          });
+        startFrame = new File([new Uint8Array(whole)], "start.jpg", {
+          type: "image/jpeg",
         });
-      } catch (error) {
-        if (request.signal.aborted) return;
-        logFailure(error);
-        send({ type: "error", message: toClientMessage(error) });
-      } finally {
-        if (slot) await slot.abort().catch(() => undefined);
-        if (workDir) {
-          await rm(workDir, { recursive: true, force: true }).catch(
-            () => undefined,
-          );
-        }
-        clearInterval(ping);
-        closed = true;
-        try {
-          controller.close();
-        } catch {
-          /* already closed */
-        }
+      } else if (talk) {
+        const startImage = await orientImage(
+          await readFile(path.join(workDir, "upload-1")),
+        );
+        const startCrop = parseCrop(crop1) ?? presetCrop("face", startImage);
+        const startCut = await extractCrop(
+          startImage,
+          cropToPixels(startCrop, startImage),
+        );
+        startFrame = new File([new Uint8Array(startCut)], "start.jpg", {
+          type: "image/jpeg",
+        });
+      } else {
+        const frames = await regionFrames(
+          await readFile(path.join(workDir, "upload-1")),
+          await readFile(path.join(workDir, "upload-2")),
+          region,
+          crop1,
+          crop2,
+        );
+        startFrame = new File([new Uint8Array(frames.start)], "start.jpg", {
+          type: "image/jpeg",
+        });
+        endFrame = new File([new Uint8Array(frames.end)], "end.jpg", {
+          type: "image/jpeg",
+        });
       }
-    },
+      await writeFile(path.join(workDir, "start.jpg"), Buffer.from(await startFrame.arrayBuffer()));
+      if (endFrame) {
+        await writeFile(path.join(workDir, "end.jpg"), Buffer.from(await endFrame.arrayBuffer()));
+      }
+
+      const providerUrl = await deps.run({
+        start: startFrame,
+        end: endFrame,
+        mode,
+        region,
+        duration,
+        voice,
+        signal: job.signal,
+        onProgress: (update) => job.update(update.message, update.percent),
+        onSubmitted: async (requestId) => {
+          checkpoint.requestId = requestId;
+          await writeCheckpoint(workDir, checkpoint);
+        },
+      });
+      if (job.signal.aborted || job.status !== "running") return;
+
+      job.update("Adding the AI mark", 90);
+      const rawPath = path.join(workDir, "provider.mp4");
+      await deps.download(providerUrl, rawPath);
+      slot = await deps.reserve();
+      await deps.watermark(rawPath, slot.partPath, job.signal);
+      await rm(rawPath, { force: true });
+      if (job.signal.aborted || job.status !== "running") {
+        await slot.abort();
+        slot = undefined;
+        return;
+      }
+      await slot.commit();
+      const videoId = slot.id;
+      slot = undefined;
+      checkpoint.status = "complete";
+      checkpoint.videoId = videoId;
+      checkpoint.message = "Ready";
+      checkpoint.percent = 100;
+      await writeCheckpoint(workDir, checkpoint);
+      job.complete(videoId);
+      await notifyCheckpoint(checkpoint);
+    } catch (error) {
+      if (slot) await slot.abort().catch(() => undefined);
+      if (job.status !== "running") return;
+      if (!(error instanceof MorphError) || error.kind !== "aborted") {
+        logFailure(error);
+      }
+      const message =
+        error instanceof ImagePrepareError
+          ? error.message
+          : error instanceof MorphError
+            ? error.message
+            : toClientMessage(error);
+      checkpoint.status = "error";
+      checkpoint.error = message;
+      await writeCheckpoint(workDir, checkpoint).catch(() => undefined);
+      job.fail(message);
+      await notifyCheckpoint(checkpoint);
+    }
   });
 
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "X-Accel-Buffering": "no",
-    },
-  });
+  return Response.json(
+    { jobId: id },
+    { status: 202, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+async function notifyCheckpoint(checkpoint: JobCheckpoint) {
+  if (!checkpoint.push) return;
+  const ready = checkpoint.status === "complete";
+  try {
+    await sendPush(checkpoint.push, {
+      title: ready ? "Morph is ready" : "Morph stopped",
+      body: ready
+        ? "Your video is ready. Open Morph to watch it."
+        : checkpoint.error || "The transformation stopped. Open Morph for details.",
+      url: "/",
+    });
+  } catch (error) {
+    logFailure(error);
+  }
 }
 
 /** Decode each photo once, one after the other, then cut the shared crop. */
@@ -419,9 +473,8 @@ async function regionFrames(
 
 /**
  * Saves the uploads, returns a job id immediately, and keeps working after
- * the response. The phone polls the job, which also keeps a free Render
- * instance from sleeping. The request's own abort signal is not used: it
- * fires when this response finishes.
+ * the response. Closing the page does not stop the job. The request's own
+ * abort signal is not used: it fires when this response finishes.
  */
 async function startKeyframeJob(options: {
   image1: File;
@@ -436,9 +489,10 @@ async function startKeyframeJob(options: {
     return jsonError(500, "The transformation failed. Try again in a moment.");
   }
 
-  let workDir: string | undefined;
+  const id = randomUUID();
+  const workDir = path.join(jobsRoot(), id);
   try {
-    workDir = await mkdtemp(path.join(tmpdir(), "morph-job-"));
+    await mkdir(workDir, { recursive: true });
     await writeFile(
       path.join(workDir, "upload-1"),
       Buffer.from(await image1.arrayBuffer()),
@@ -448,11 +502,26 @@ async function startKeyframeJob(options: {
       Buffer.from(await image2.arrayBuffer()),
     );
   } catch {
-    if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     return jsonError(400, "Could not read those photos. Try again.");
   }
 
-  const job = createTransformJob(workDir);
+  const checkpoint: JobCheckpoint = {
+    version: 1,
+    id,
+    kind: "keyframes",
+    status: "running",
+    message: "Cropping both photos to the chosen area",
+    percent: 8,
+    region,
+    mode: "transform",
+    duration: "10",
+    voice: null,
+    framing: "asis",
+    stillUrls: [],
+  };
+  await writeCheckpoint(workDir, checkpoint);
+  const job = createTransformJob(workDir, id);
   const directory = workDir;
   void enqueueJob(async () => {
     let slot: Awaited<ReturnType<TransformDeps["reserve"]>> | undefined;
@@ -483,6 +552,15 @@ async function startKeyframeJob(options: {
         region,
         workDir: directory,
         signal: job.signal,
+        recall: ledgerOf(checkpoint),
+        saveRecall: async (ledger) => {
+          checkpoint.startUrl = ledger.startUrl;
+          checkpoint.endUrl = ledger.endUrl;
+          checkpoint.stillUrls = ledger.stillUrls;
+          checkpoint.pendingImage = ledger.pendingImage;
+          checkpoint.pendingClip = ledger.pendingClip;
+          await writeCheckpoint(directory, checkpoint);
+        },
         onProgress: (update) => job.update(update.message, update.percent),
         onKeyframe: async (index, filePath) => {
           keyframePaths[index - 1] = filePath;
@@ -525,7 +603,13 @@ async function startKeyframeJob(options: {
       await slot.commit();
       const videoId = slot.id;
       slot = undefined;
+      checkpoint.status = "complete";
+      checkpoint.videoId = videoId;
+      checkpoint.message = "Ready";
+      checkpoint.percent = 100;
+      await writeCheckpoint(directory, checkpoint);
       job.complete(videoId);
+      await notifyCheckpoint(checkpoint);
     } catch (error) {
       if (slot) await slot.abort().catch(() => undefined);
       if (job.status !== "running") return;
@@ -568,11 +652,15 @@ async function startKeyframeJob(options: {
           (item) => item.kind === "video" && item.label.startsWith("Clip "),
         ).length,
       });
+      checkpoint.status = "error";
+      checkpoint.error = message;
+      await writeCheckpoint(directory, checkpoint).catch(() => undefined);
       job.fail(message, {
         summary: summary ?? undefined,
         partials,
         keepFiles: partials.some((item) => item.kind === "image"),
       });
+      await notifyCheckpoint(checkpoint);
     }
   });
 

@@ -1,9 +1,10 @@
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import type { PushSubscriptionRecord } from "@/lib/checkpoint";
 import type { PartialAsset } from "@/lib/partials";
+import { noteJobFinished, noteJobStarted, resetStayAwakeForTests } from "@/lib/stay-awake";
 
-/** A phone can lock its screen during a long run. Cancel only after a long silence. */
-const STALE_MS = 10 * 60 * 1000;
+/** Finished jobs stay queryable so a phone can come back to the video. */
 const KEEP_MS = 2 * 60 * 60 * 1000;
 
 export type JobStatus = "running" | "complete" | "error";
@@ -22,8 +23,11 @@ export type TransformJob = {
   /** Watermarked clip playback URLs, index 0 = clip 1. */
   clipUrls: (string | undefined)[];
   frames: Map<number, string>;
+  history: { message: string; percent: number }[];
+  push?: PushSubscriptionRecord;
   signal: AbortSignal;
   touch: () => void;
+  setPush: (subscription: PushSubscriptionRecord) => void;
   update: (message: string, percent: number) => void;
   addFrame: (index: number, filePath: string) => void;
   addClip: (index: number, url: string) => void;
@@ -37,40 +41,31 @@ export type TransformJob = {
 type Entry = {
   job: TransformJob;
   abort: AbortController;
-  lastSeen: number;
   doneAt?: number;
-  timer: ReturnType<typeof setInterval>;
 };
 
 const jobs = new Map<string, Entry>();
-
-function clearTimer(entry: Entry) {
-  clearInterval(entry.timer);
-}
 
 function sweep() {
   const cutoff = Date.now() - KEEP_MS;
   for (const [id, entry] of jobs) {
     if (entry.doneAt != null && entry.doneAt < cutoff) {
-      clearTimer(entry);
       jobs.delete(id);
       void rm(entry.job.workDir, { recursive: true, force: true });
     }
   }
 }
 
-export function createTransformJob(workDir: string): TransformJob {
+export function createTransformJob(workDir: string, id: string = randomUUID()): TransformJob {
   sweep();
   const abort = new AbortController();
   const entry: Entry = {
     job: undefined as unknown as TransformJob,
     abort,
-    lastSeen: Date.now(),
-    timer: undefined as unknown as ReturnType<typeof setInterval>,
   };
 
   const job: TransformJob = {
-    id: randomUUID(),
+    id,
     workDir,
     status: "running",
     message: "Cropping both photos to the chosen area",
@@ -78,14 +73,19 @@ export function createTransformJob(workDir: string): TransformJob {
     partials: [],
     clipUrls: [],
     frames: new Map(),
+    history: [],
     signal: abort.signal,
     touch() {
-      entry.lastSeen = Date.now();
+      /* The job is not tied to a browser tab. */
+    },
+    setPush(subscription) {
+      job.push = subscription;
     },
     update(message, percent) {
       if (job.status !== "running") return;
       job.message = message;
       job.percent = percent;
+      job.history.push({ message, percent });
     },
     addFrame(index, filePath) {
       job.frames.set(index, filePath);
@@ -101,7 +101,7 @@ export function createTransformJob(workDir: string): TransformJob {
       job.videoUrl = `/api/videos/${videoId}`;
       job.downloadUrl = `/api/videos/${videoId}?download=1`;
       entry.doneAt = Date.now();
-      clearTimer(entry);
+      noteJobFinished();
     },
     fail(message, extras) {
       if (job.status !== "running") return;
@@ -111,7 +111,7 @@ export function createTransformJob(workDir: string): TransformJob {
       job.partialSummary = extras?.summary;
       job.partials = extras?.partials ?? [];
       entry.doneAt = Date.now();
-      clearTimer(entry);
+      noteJobFinished();
       abort.abort();
       if (!extras?.keepFiles) {
         void rm(workDir, { recursive: true, force: true });
@@ -119,14 +119,8 @@ export function createTransformJob(workDir: string): TransformJob {
     },
   };
   entry.job = job;
-  entry.timer = setInterval(() => {
-    if (job.status !== "running") return;
-    if (Date.now() - entry.lastSeen > STALE_MS) {
-      job.fail("The transformation was cancelled.");
-    }
-  }, 15_000);
-  entry.timer.unref?.();
   jobs.set(job.id, entry);
+  noteJobStarted();
   return job;
 }
 
@@ -164,8 +158,8 @@ export function jobSnapshot(job: TransformJob) {
 /** Test helper. Stops timers and drops in-memory jobs. */
 export function disposeTransformJobsForTests() {
   for (const entry of jobs.values()) {
-    clearTimer(entry);
     entry.abort.abort();
   }
   jobs.clear();
+  resetStayAwakeForTests();
 }

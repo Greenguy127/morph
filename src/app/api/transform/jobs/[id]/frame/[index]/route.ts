@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { connection } from "next/server";
 import { jobFramePath } from "@/lib/jobs";
+import { KEYFRAME_INBETWEEN_COUNT } from "@/lib/keyframe-plan";
 import { passcodeOk } from "@/lib/passcode";
 
 const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,7 +20,12 @@ export async function GET(
   }
   const { id, index } = await context.params;
   const frame = Number(index);
-  if (!JOB_ID.test(id) || !Number.isInteger(frame) || frame < 1 || frame > 4) {
+  if (
+    !JOB_ID.test(id) ||
+    !Number.isInteger(frame) ||
+    frame < 1 ||
+    frame > KEYFRAME_INBETWEEN_COUNT
+  ) {
     return new Response("Not found", { status: 404 });
   }
   const filePath = jobFramePath(id, frame);

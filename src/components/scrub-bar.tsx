@@ -4,13 +4,32 @@ import { useEffect, useRef, useState } from "react";
 import { seekTimeForLastFrame } from "@/lib/last-frame";
 import {
   viewAt,
+  type ScrubStop,
   type ScrubTimeline,
   type ScrubView,
 } from "@/lib/scrubber";
 
+function tickCaption(label: string): string {
+  if (label === "Photo 1") return "Start";
+  if (label === "Photo 2") return "End";
+  return /Keyframe (\d+)/.exec(label)?.[1] ?? label;
+}
+
 export function ScrubBar({ timeline }: { timeline: ScrubTimeline }) {
   const [position, setPosition] = useState(0);
   const view = viewAt(timeline, position);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const crowded = timeline.stops.length > 8;
+  const activeLabel = view.kind === "image" ? view.label : "";
+
+  useEffect(() => {
+    if (!crowded) return;
+    const strip = stripRef.current;
+    const active = strip?.querySelector<HTMLElement>("[data-active='true']");
+    if (!strip || !active) return;
+    const left = active.offsetLeft - (strip.clientWidth - active.clientWidth) / 2;
+    strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+  }, [crowded, activeLabel]);
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 border-t border-white bg-black px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
@@ -59,35 +78,52 @@ export function ScrubBar({ timeline }: { timeline: ScrubTimeline }) {
             </p>
           )}
         </div>
-        <div className="relative h-8">
-          {timeline.stops.map((stop) => (
-            <button
-              key={`${stop.label}-${stop.at}`}
-              type="button"
-              aria-label={stop.image ? stop.label : stop.pending}
-              onClick={() => setPosition(stop.at)}
-              className="absolute top-0 h-8 w-8 -translate-x-1/2 overflow-hidden border border-white bg-black"
-              style={{ left: `${stop.at * 100}%` }}
-            >
-              {stop.image ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={stop.image} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <span className="block h-full w-full bg-white/20" />
-              )}
-            </button>
-          ))}
-          {timeline.segments.map((segment) =>
-            segment.video ? (
-              <span
-                key={segment.label}
-                aria-hidden="true"
-                className="absolute top-3 h-2 w-2 -translate-x-1/2 rounded-full bg-white"
-                style={{ left: `${((segment.start + segment.end) / 2) * 100}%` }}
+        {crowded ? (
+          <div
+            ref={stripRef}
+            className="flex gap-1.5 overflow-x-auto overscroll-x-contain pb-1 snap-x snap-mandatory"
+            aria-label="Keyframes"
+          >
+            {timeline.stops.map((stop) => (
+              <StripStop
+                key={`${stop.label}-${stop.at}`}
+                stop={stop}
+                active={activeLabel === stop.label}
+                onPick={() => setPosition(stop.at)}
               />
-            ) : null,
-          )}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <div className="relative h-8">
+            {timeline.stops.map((stop) => (
+              <button
+                key={`${stop.label}-${stop.at}`}
+                type="button"
+                aria-label={stop.image ? stop.label : stop.pending}
+                onClick={() => setPosition(stop.at)}
+                className="absolute top-0 h-8 w-8 -translate-x-1/2 overflow-hidden border border-white bg-black"
+                style={{ left: `${stop.at * 100}%` }}
+              >
+                {stop.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={stop.image} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <span className="block h-full w-full bg-white/20" />
+                )}
+              </button>
+            ))}
+            {timeline.segments.map((segment) =>
+              segment.video ? (
+                <span
+                  key={segment.label}
+                  aria-hidden="true"
+                  className="absolute top-3 h-2 w-2 -translate-x-1/2 rounded-full bg-white"
+                  style={{ left: `${((segment.start + segment.end) / 2) * 100}%` }}
+                />
+              ) : null,
+            )}
+          </div>
+        )}
         <input
           className="morph-scrub"
           type="range"
@@ -103,6 +139,45 @@ export function ScrubBar({ timeline }: { timeline: ScrubTimeline }) {
         />
       </div>
     </div>
+  );
+}
+
+function StripStop({
+  stop,
+  active,
+  onPick,
+}: {
+  stop: ScrubStop;
+  active: boolean;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={stop.image ? stop.label : stop.pending}
+      aria-pressed={active}
+      data-active={active ? "true" : "false"}
+      onClick={onPick}
+      className="w-14 shrink-0 snap-start text-left"
+    >
+      <span
+        className={
+          active
+            ? "block h-14 w-14 overflow-hidden border-2 border-white bg-black"
+            : "block h-14 w-14 overflow-hidden border border-white/40 bg-black"
+        }
+      >
+        {stop.image ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={stop.image} alt="" className="h-full w-full object-cover" />
+        ) : (
+          <span className="block h-full w-full bg-white/20" />
+        )}
+      </span>
+      <span className="mt-0.5 block truncate text-center text-[10px] text-white/70">
+        {tickCaption(stop.label)}
+      </span>
+    </button>
   );
 }
 

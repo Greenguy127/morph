@@ -35,6 +35,12 @@ import {
   formatUsd,
 } from "@/lib/cost";
 import { PROMPT_MAX_CHARS, peopleLabel } from "@/lib/prompt-video";
+import {
+  KEYFRAME_CLIP_COUNT,
+  KEYFRAME_INBETWEEN_COUNT,
+  KEYFRAME_OUTPUT_SECONDS,
+  KEYFRAME_TOTAL,
+} from "@/lib/keyframe-plan";
 import type { PartialAsset } from "@/lib/partials";
 import { buildTimeline } from "@/lib/scrubber";
 import {
@@ -60,6 +66,9 @@ import {
 } from "@/lib/voice-line";
 
 const PASSCODE_KEY = "morph-passcode";
+const JOB_STORAGE = "morph-active-job";
+const BLANK_PIXEL =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 const DURATION_KEY = "morph-duration";
 const SMOOTH_KEY = "morph-smooth";
 
@@ -174,6 +183,19 @@ async function savePartial(
   URL.revokeObjectURL(objectUrl);
 }
 
+function urlBase64ToUint8Array(value: string) {
+  const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
+  const base64 = padded.replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const bytes = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
+  return bytes;
+}
+
+function pendingSlots(count: number): null[] {
+  return Array.from({ length: count }, () => null);
+}
+
 function AppHeader({
   note,
   onShare,
@@ -249,6 +271,8 @@ export function MorphApp() {
   const [frameBusy, setFrameBusy] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
+  const [notifyNote, setNotifyNote] = useState<string | null>(null);
+  const resumeCancel = useRef<(() => void) | null>(null);
   const [linkNote, setLinkNote] = useState<string | null>(null);
   const [firstSize, setFirstSize] = useState<Size | null>(null);
   const [secondSize, setSecondSize] = useState<Size | null>(null);
@@ -271,6 +295,78 @@ export function MorphApp() {
     if (savedSmooth === "0") setSmooth(false);
     if (savedSmooth === "1") setSmooth(true);
   }, []);
+
+  useEffect(() => {
+    if (!passcode) return;
+    let saved: { id?: string; mode?: "smooth" | "single" | "talk" | "prompt" } = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(JOB_STORAGE) ?? "") as {
+        id?: string;
+        mode?: "smooth" | "single" | "talk" | "prompt";
+      };
+    } catch {
+      return;
+    }
+    if (!saved.id) return;
+    let cancelled = false;
+    resumeCancel.current = () => {
+      cancelled = true;
+    };
+    const headers = { "X-Morph-Passcode": passcode };
+    const mode = saved.mode ?? "smooth";
+    setBusy(true);
+    if (mode !== "prompt") {
+      setScrub({
+        mode,
+        photo1: BLANK_PIXEL,
+        photo2: mode === "talk" ? undefined : BLANK_PIXEL,
+        keyframes: mode === "smooth" ? pendingSlots(KEYFRAME_INBETWEEN_COUNT) : [],
+        clips: mode === "smooth" ? pendingSlots(KEYFRAME_CLIP_COUNT) : [null],
+      });
+    }
+    setProgress({ message: "Checking the transformation…", percent: 4 });
+    void (async () => {
+      try {
+        while (!cancelled) {
+          const polled = await fetch(`/api/transform/jobs/${saved.id}`, {
+            cache: "no-store",
+            headers,
+          });
+          if (cancelled) return;
+          if (polled.status === 404) {
+            localStorage.removeItem(JOB_STORAGE);
+            setProgress(null);
+            setScrub(null);
+            return;
+          }
+          if (!polled.ok) return;
+          const data = (await polled.json()) as JobPayload;
+          if (data.message) {
+            setProgress({ message: data.message, percent: data.percent ?? 0 });
+          }
+          if (data.status === "complete" && data.videoUrl && data.downloadUrl) {
+            setProgress(null);
+            setVideoUrl(data.videoUrl);
+            setDownloadUrl(data.downloadUrl);
+            return;
+          }
+          if (data.status === "error") {
+            setProgress(null);
+            setError(data.error || "The transformation failed. Try again in a moment.");
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      } catch {
+        if (!cancelled) setError(reachServerMessage());
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [passcode]);
 
   useEffect(() => {
     latest.current = { first, second };
@@ -353,6 +449,7 @@ export function MorphApp() {
   /** Starts a clip: a region for Transform, or null for Talk only. */
   async function transform(chosen: Region | null) {
     const talkRun = chosen === null;
+    resumeCancel.current?.();
     if (!first || busy) return;
     if (!talkRun && !second) return;
     setBusy(true);
@@ -365,8 +462,8 @@ export function MorphApp() {
       mode: talkRun ? "talk" : smooth ? "smooth" : "single",
       photo1: first.previewUrl,
       photo2: talkRun ? undefined : second?.previewUrl,
-      keyframes: [null, null, null, null],
-      clips: talkRun || !smooth ? [null] : [null, null, null, null, null],
+      keyframes: pendingSlots(KEYFRAME_INBETWEEN_COUNT),
+      clips: talkRun || !smooth ? [null] : pendingSlots(KEYFRAME_CLIP_COUNT),
     });
     for (const url of partialBlobs.current) URL.revokeObjectURL(url);
     partialBlobs.current = [];
@@ -555,6 +652,13 @@ export function MorphApp() {
       if (response.ok && contentType.includes("application/json")) {
         const started = (await response.json()) as { jobId?: unknown; error?: unknown };
         if (typeof started.jobId === "string") {
+          localStorage.setItem(
+            JOB_STORAGE,
+            JSON.stringify({
+              id: started.jobId,
+              mode: talkRun ? "talk" : smooth ? "smooth" : "single",
+            }),
+          );
           await pollJob(started.jobId);
           return;
         }
@@ -638,6 +742,75 @@ export function MorphApp() {
   }
 
   const promptMode = mode === "prompt";
+
+  async function enableAlerts() {
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (ios && !standalone) {
+      setNotifyNote(
+        "On iPhone, add Morph to your Home Screen first: tap Share, then Add to Home Screen, and open Morph from that icon. A Safari tab cannot deliver the notification. The video will still be here when you come back.",
+      );
+      return;
+    }
+    if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setNotifyNote(
+        "This browser cannot show a notification. The video will still be here when you come back.",
+      );
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      setNotifyNote(
+        "Notifications stay off. The video will still be here when you come back.",
+      );
+      return;
+    }
+    const keyResponse = await fetch("/api/notify", { cache: "no-store" });
+    if (!keyResponse.ok) {
+      setNotifyNote(
+        "Notifications are not available right now. The video will still be here when you come back.",
+      );
+      return;
+    }
+    const { publicKey } = (await keyResponse.json()) as { publicKey?: string };
+    if (!publicKey) {
+      setNotifyNote(
+        "Notifications are not available right now. The video will still be here when you come back.",
+      );
+      return;
+    }
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(publicKey),
+    });
+    let jobId = "";
+    try {
+      jobId = (JSON.parse(localStorage.getItem(JOB_STORAGE) ?? "") as { id?: string }).id ?? "";
+    } catch {
+      jobId = "";
+    }
+    if (!jobId) {
+      setNotifyNote("Start a transformation, then tap Notify me again.");
+      return;
+    }
+    const saved = await fetch("/api/notify", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(passcode ? { "X-Morph-Passcode": passcode } : {}),
+      },
+      body: JSON.stringify({ jobId, subscription }),
+    });
+    setNotifyNote(
+      saved.ok
+        ? "You'll be notified when the video is ready. You can leave this page."
+        : "Could not save that notification. The video will still be here when you come back.",
+    );
+  }
+
   const talkMode = mode === "talk";
   const attachedPromptVideos = promptVideos.filter(
     (slot): slot is VideoSlot => slot !== null,
@@ -717,6 +890,10 @@ export function MorphApp() {
             : "The video failed. Try again in a moment.",
         );
       }
+      localStorage.setItem(
+        JOB_STORAGE,
+        JSON.stringify({ id: started.jobId, mode: "prompt" }),
+      );
       while (true) {
         const polled = await fetch(`/api/transform/jobs/${started.jobId}`, {
           cache: "no-store",
@@ -737,12 +914,14 @@ export function MorphApp() {
           setProgress({ message: data.message, percent: data.percent ?? 0 });
         }
         if (data.status === "complete" && data.videoUrl && data.downloadUrl) {
+          localStorage.removeItem(JOB_STORAGE);
           setProgress(null);
           setVideoUrl(data.videoUrl);
           setDownloadUrl(data.downloadUrl);
           return;
         }
         if (data.status === "error") {
+          localStorage.removeItem(JOB_STORAGE);
           setProgress(null);
           setError(data.error || "The video failed. Try again in a moment.");
           return;
@@ -1212,7 +1391,7 @@ export function MorphApp() {
                         }).usd,
                       )
                     : smoothOn
-                      ? `15s · ${formatUsd(smoothEstimate.usd)}`
+                      ? `${KEYFRAME_OUTPUT_SECONDS}s · ${formatUsd(smoothEstimate.usd)}`
                       : formatUsd(single.usd)}
                 </span>
               </button>
@@ -1242,14 +1421,16 @@ export function MorphApp() {
               smooth ? "bg-white text-black" : "bg-black text-white",
             )}
           >
-            <span>Smooth: 6 keyframes</span>
+            <span>Smooth: {KEYFRAME_TOTAL} keyframes</span>
             <span className="text-sm">{smooth ? "On" : "Off"}</span>
           </button>
           {smooth ? (
             <p className="mt-2 text-xs text-white/50">
-              {KEYFRAME_LENGTH_NOTE} Four in-between photos are made first, then
-              five clips are joined. A voice line is not used, so it is not
-              spoken on every clip.
+              {KEYFRAME_LENGTH_NOTE} {KEYFRAME_INBETWEEN_COUNT} in-between photos
+              are made one at a time, then {KEYFRAME_CLIP_COUNT} clips are joined.
+              You can switch apps or lock your phone. Morph keeps working, and
+              this page shows the video when you come back. A voice line is not
+              used, so it is not spoken on every clip.
             </p>
           ) : (
             <p className="mt-2 text-xs text-white/50">
@@ -1430,6 +1611,23 @@ export function MorphApp() {
       {progress ? (
         <div className="mt-5" aria-live="polite">
           <p className="text-sm text-white/80">{progress.message}</p>
+          <p className="mt-2 text-xs text-white/50">
+            You can leave this page. On an iPhone, a finished notification
+            arrives only after you add Morph to your Home Screen (Share, then
+            Add to Home Screen) and open it from that icon.
+          </p>
+          <button
+            type="button"
+            className="mt-3 text-sm text-white underline"
+            onClick={() => void enableAlerts()}
+          >
+            Notify me when it&apos;s done
+          </button>
+          {notifyNote ? (
+            <p className="mt-2 text-xs text-white/70" role="status">
+              {notifyNote}
+            </p>
+          ) : null}
           <div className="mt-3 h-1 w-full bg-white/20" aria-hidden="true">
             <div
               className="h-full bg-white transition-[width] duration-500"
@@ -1452,11 +1650,14 @@ export function MorphApp() {
           {partials.length > 0 ? (
             <div className="mt-3 flex flex-col gap-3">
               {partials.some((item) => item.kind === "image") ? (
-                <div className="grid grid-cols-4 gap-2">
+                <div
+                  className="flex gap-2 overflow-x-auto overscroll-x-contain pb-1"
+                  aria-label="Finished keyframes"
+                >
                   {partials
                     .filter((item) => item.kind === "image")
                     .map((item) => (
-                      <div key={item.label} className="text-left">
+                      <div key={item.label} className="w-24 shrink-0 text-left">
                         <button
                           type="button"
                           onClick={() => void savePartial(item, passcode)}
@@ -1470,7 +1671,7 @@ export function MorphApp() {
                               className="aspect-square w-full border border-white object-cover"
                             />
                           ) : null}
-                          <span className="mt-1 block text-xs text-white/70">
+                          <span className="mt-1 block text-xs leading-tight text-white/70">
                             {item.label}
                           </span>
                         </button>

@@ -25,7 +25,7 @@ export type SafetyStage =
 
 export class MorphError extends Error {
   readonly kind: MorphErrorKind;
-  /** Log label such as `keyframe 2/4`. Set on safety blocks. */
+  /** Log label such as `keyframe 2/16`. Set on safety blocks. */
   readonly stage?: string;
 
   constructor(kind: MorphErrorKind, message: string, stage?: string) {
@@ -187,7 +187,7 @@ export function safetyMessage(stage: SafetyStage): string {
   }
 }
 
-/** Short label for the log: `keyframe 2/4`, `clip 3/5`, `video`, `talk`, `voice`. */
+/** Short label for the log: `keyframe 2/16`, `clip 3/17`, `video`, `talk`, `voice`. */
 export function safetyStageLabel(stage: SafetyStage): string {
   switch (stage.type) {
     case "keyframe":

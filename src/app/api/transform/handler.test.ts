@@ -6,6 +6,10 @@ import { after, describe, it } from "node:test";
 import { disposeTransformJobsForTests, getTransformJob } from "@/lib/jobs";
 import { MorphError, safetyError } from "@/lib/errors";
 import sharp from "sharp";
+import {
+  KEYFRAME_CLIP_COUNT,
+  KEYFRAME_INBETWEEN_COUNT,
+} from "@/lib/keyframe-plan";
 import { handleTransform, type TransformDeps } from "./handler";
 
 let jpeg: Buffer | undefined;
@@ -26,6 +30,32 @@ function request(fields: Record<string, File | string> = {}) {
 }
 
 async function events(response: Response) {
+  const type = response.headers.get("content-type") ?? "";
+  if (type.includes("application/json")) {
+    const body = (await response.json()) as { jobId?: string };
+    if (!body.jobId) return [];
+    let job = getTransformJob(body.jobId);
+    for (let attempt = 0; attempt < 80 && job?.status === "running"; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      job = getTransformJob(body.jobId);
+    }
+    const payload: Record<string, unknown>[] = (job?.history ?? []).map((item) => ({
+      type: "progress",
+      message: item.message,
+      percent: item.percent,
+    }));
+    if (job?.status === "complete") {
+      payload.push({
+        type: "complete",
+        videoUrl: job.videoUrl,
+        downloadUrl: job.downloadUrl,
+      });
+    }
+    if (job?.status === "error") {
+      payload.push({ type: "error", message: job.error });
+    }
+    return payload;
+  }
   const text = await response.text();
   return text
     .split("\n\n")
@@ -122,7 +152,7 @@ describe("handleTransform", () => {
       request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "torso" }),
       fake,
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 202);
     const payload = await events(response);
     const complete = payload.find((item) => item.type === "complete");
     assert.ok(complete);
@@ -136,6 +166,35 @@ describe("handleTransform", () => {
     assert.equal(fake.saved[0], "marked-video");
     assert.equal(fake.aborted, 0);
     assert.ok(payload.some((item) => item.message === "Adding the AI mark"));
+  });
+
+  it("finishes after the browser request is aborted", async () => {
+    let sawAbort = true;
+    const fake = deps({
+      async run({ signal }) {
+        sawAbort = Boolean(signal?.aborted);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        sawAbort = Boolean(signal?.aborted);
+        return "https://v3.fal.media/files/raw.mp4";
+      },
+    });
+    const controller = new AbortController();
+    const form = new FormData();
+    form.set("image1", await photo("a.jpg"));
+    form.set("image2", await photo("b.jpg"));
+    form.set("region", "torso");
+    const response = await handleTransform(
+      new Request("http://localhost/api/transform", {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      }),
+      fake,
+    );
+    controller.abort();
+    const payload = await events(response);
+    assert.equal(sawAbort, false);
+    assert.ok(payload.some((item) => item.type === "complete"));
   });
 
   it("does not save a video when the safety filter blocks it", async () => {
@@ -195,7 +254,7 @@ describe("handleTransform", () => {
       request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", duration: "5" }),
       fake,
     );
-    assert.equal(ok.status, 200);
+    assert.equal(ok.status, 202);
     await events(ok);
     const missing = await handleTransform(
       request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face" }),
@@ -253,7 +312,7 @@ describe("handleTransform", () => {
       request({ image1: await photo("a.jpg"), image2: await photo("b.jpg"), region: "face", duration: "10", voiceLine: long }),
       fake,
     );
-    assert.equal(ten.status, 200);
+    assert.equal(ten.status, 202);
     await events(ten);
     assert.equal(runs, 1);
   });
@@ -307,7 +366,7 @@ describe("talk only mode", () => {
       }),
       fake,
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 202);
     const payload = await events(response);
     assert.ok(payload.some((item) => item.type === "complete"));
     assert.equal(seen.length, 1);
@@ -335,7 +394,7 @@ describe("talk only mode", () => {
       }),
       fake,
     );
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 202);
     await events(response);
     assert.equal(runs, 1);
   });
@@ -415,11 +474,11 @@ describe("talk only mode", () => {
       async runKeyframes({ region, onProgress, onKeyframe, workDir }) {
         keyframeRuns += 1;
         assert.equal(region, "torso");
-        onProgress({ message: "Making keyframes 2/4", percent: 30 });
+        onProgress({ message: "Making keyframes 2/16", percent: 30 });
         const frame = path.join(workDir, "kf-1.jpg");
         await writeFile(frame, "still");
         onKeyframe(1, frame);
-        onProgress({ message: "Clip 3/5", percent: 70 });
+        onProgress({ message: "Clip 9/17", percent: 70 });
         onProgress({ message: "Joining", percent: 92 });
         const joined = path.join(workDir, "joined.mp4");
         await writeFile(joined, "joined-video");
@@ -499,7 +558,7 @@ describe("talk only mode", () => {
           await writeFile(file, `clip-${index}`);
           await onClip(index, file);
         }
-        throw safetyError({ type: "clip", index: 3, total: 5 });
+        throw safetyError({ type: "clip", index: 3, total: KEYFRAME_CLIP_COUNT });
       },
       async watermarkImage(inputPath, outputPath) {
         stills.push((await readFile(inputPath)).toString());
@@ -529,22 +588,24 @@ describe("talk only mode", () => {
     assert.equal(job?.status, "error");
     assert.equal(
       job?.error,
-      "Blocked by the video safety filter (clip 3 of 5). Try different photos.",
+      `Blocked by the video safety filter (clip 3 of ${KEYFRAME_CLIP_COUNT}). Try different photos.`,
     );
     assert.equal(
       job?.partialSummary,
-      "Blocked at clip 3 of 5. 2 clips and 4 keyframes finished:",
+      `Blocked at clip 3 of ${KEYFRAME_CLIP_COUNT}. 2 clips and 4 keyframes finished:`,
     );
+    assert.equal(KEYFRAME_INBETWEEN_COUNT, 16);
+    assert.equal(KEYFRAME_CLIP_COUNT, 17);
     assert.deepEqual(
       job?.partials.map((item) => item.label),
       [
         "Download what finished",
-        "Clip 1 of 5",
-        "Clip 2 of 5",
-        "Keyframe 1 of 4",
-        "Keyframe 2 of 4",
-        "Keyframe 3 of 4",
-        "Keyframe 4 of 4",
+        `Clip 1 of ${KEYFRAME_CLIP_COUNT}`,
+        `Clip 2 of ${KEYFRAME_CLIP_COUNT}`,
+        ...Array.from(
+          { length: 4 },
+          (_, index) => `Keyframe ${index + 1} of ${KEYFRAME_INBETWEEN_COUNT}`,
+        ),
       ],
     );
     assert.equal(joined.length, 1);

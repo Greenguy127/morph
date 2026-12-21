@@ -4,6 +4,7 @@ import path from "node:path";
 import { MorphError, logFailure, safetyError, toClientMessage } from "@/lib/errors";
 import { createTransformJob } from "@/lib/jobs";
 import { enqueueJob } from "@/lib/job-queue";
+import { sendPush } from "@/lib/notify";
 import {
   DEFAULT_MORPH_DURATION,
   isMorphDuration,
@@ -41,6 +42,25 @@ export type PromptVideoDeps = {
 
 function jsonError(status: number, error: string) {
   return Response.json({ error }, { status });
+}
+
+async function notifyJob(
+  job: { push?: { endpoint: string; keys: { p256dh: string; auth: string } } },
+  ready: boolean,
+  error?: string,
+) {
+  if (!job.push) return;
+  try {
+    await sendPush(job.push, {
+      title: ready ? "Morph is ready" : "Morph stopped",
+      body: ready
+        ? "Your video is ready. Open Morph to watch it."
+        : error || "The video stopped. Open Morph for details.",
+      url: "/",
+    });
+  } catch (notifyError) {
+    logFailure(notifyError);
+  }
 }
 
 function videoProblem(file: FormDataEntryValue | null, label: string): string | null {
@@ -162,6 +182,7 @@ export async function handlePromptVideo(
       const videoId = slot.id;
       slot = undefined;
       job.complete(videoId);
+      await notifyJob(job, true);
     } catch (error) {
       if (slot) await slot.abort().catch(() => undefined);
       if (job.status !== "running") return;
@@ -171,6 +192,7 @@ export async function handlePromptVideo(
       const message =
         error instanceof MorphError ? error.message : toClientMessage(error);
       job.fail(message);
+      await notifyJob(job, false, message);
     }
   });
 

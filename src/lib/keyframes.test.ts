@@ -33,16 +33,23 @@ const CLOTHING_TERMS = [
 ];
 
 describe("keyframe plan", () => {
-  it("asks for four evenly spaced stills and keeps the safety filter on", () => {
+  it("asks for sixteen evenly spaced stills and keeps the safety filter on", () => {
     assert.equal(KEYFRAME_IMAGE_ENDPOINT, "google/nano-banana-2.1/edit");
-    assert.equal(KEYFRAME_TOTAL, 6);
-    assert.equal(KEYFRAME_INBETWEEN_COUNT, 4);
-    assert.deepEqual(KEYFRAME_FRACTIONS, [0.2, 0.4, 0.6, 0.8]);
+    assert.equal(KEYFRAME_TOTAL, 18);
+    assert.equal(KEYFRAME_INBETWEEN_COUNT, 16);
+    assert.equal(KEYFRAME_CLIP_COUNT, 17);
+    assert.equal(KEYFRAME_FRACTIONS.length, 16);
+    assert.equal(KEYFRAME_FRACTIONS[0], 1 / 17);
+    assert.equal(KEYFRAME_FRACTIONS[15], 16 / 17);
+    const percents = KEYFRAME_FRACTIONS.map((fraction) => Math.round(fraction * 100));
+    assert.equal(new Set(percents).size, percents.length);
+    assert.deepEqual(percents[0], 6);
+    assert.deepEqual(percents[15], 94);
 
     const first = buildKeyframeImageInput({
       startUrl: "https://v3.fal.media/a.jpg",
       endUrl: "https://v3.fal.media/b.jpg",
-      fraction: 0.2,
+      fraction: KEYFRAME_FRACTIONS[0] ?? 0,
       region: "torso",
     });
     assert.equal(first.safety_tolerance, "4");
@@ -54,7 +61,8 @@ describe("keyframe plan", () => {
     assert.equal(first.num_images, 1);
     assert.equal(first.output_format, "jpeg");
     assert.equal(first.resolution, "1K");
-    assert.match(first.prompt, /20 percent/);
+    assert.match(first.prompt, /6 percent/);
+    assert.ok(first.image_urls.length <= 3);
     assert.match(first.prompt, /Image 1 is the starting photograph/);
     assert.doesNotMatch(first.prompt, /Image 3/);
     assert.doesNotMatch(first.prompt, REVEAL);
@@ -110,8 +118,8 @@ describe("keyframe plan", () => {
     }
   });
 
-  it("builds five silent 3-second clips that share boundary frames", () => {
-    const urls = ["u0", "u1", "u2", "u3", "u4", "u5"];
+  it("builds seventeen silent 3-second clips that share boundary frames", () => {
+    const urls = Array.from({ length: KEYFRAME_TOTAL }, (_, index) => `u${index}`);
     const clips = urls.slice(0, -1).map((start, index) =>
       buildKeyframeClipInput(start, urls[index + 1], "hips"),
     );
@@ -192,7 +200,7 @@ function videoGateway(
 }
 
 describe("runKeyframePipeline", () => {
-  it("chains four stills into five clips and joins them once", async () => {
+  it("chains sixteen stills into seventeen clips and joins them once", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "morph-kf-"));
     const messages: string[] = [];
     const previews: number[] = [];
@@ -226,54 +234,103 @@ describe("runKeyframePipeline", () => {
           joined.push({ clips: clips.length, boundaries: boundaries.length });
           await writeFile(outputPath, "joined");
         },
-        onProgress: (update) => messages.push(update.message),
+        onProgress: (update) => {
+          messages.push(update.message);
+          assert.ok(update.percent >= 0 && update.percent <= 100);
+        },
         onKeyframe: (index) => {
           previews.push(index);
         },
       });
       assert.equal(output, path.join(directory, "joined.mp4"));
-      assert.equal(images.inputs.length, 4);
+      assert.equal(images.inputs.length, 16);
       assert.deepEqual(
         images.inputs.map((input) => input.image_urls.length),
-        [2, 3, 3, 3],
+        [2, ...Array<number>(15).fill(3)],
       );
-      assert.deepEqual(
-        images.inputs.map((input) => input.safety_tolerance),
-        ["4", "4", "4", "4"],
-      );
-      assert.match(images.inputs[0].prompt, /20 percent/);
-      assert.match(images.inputs[3].prompt, /80 percent/);
+      assert.ok(images.inputs.every((input) => input.image_urls.length <= 3));
+      assert.ok(images.inputs.every((input) => input.num_images === 1));
+      assert.ok(images.inputs.every((input) => input.safety_tolerance === "4"));
+      assert.match(images.inputs[0].prompt, /6 percent/);
+      assert.match(images.inputs[15].prompt, /94 percent/);
       assert.equal(images.inputs[1].image_urls[2], uploads[2]);
-      assert.equal(video.inputs.length, 5);
-      assert.deepEqual(
-        video.inputs.map((input) => [input.start_image_url, input.end_image_url]),
-        [
-          [uploads[0], uploads[2]],
-          [uploads[2], uploads[3]],
-          [uploads[3], uploads[4]],
-          [uploads[4], uploads[5]],
-          [uploads[5], uploads[1]],
-        ],
-      );
+      assert.equal(video.inputs.length, 17);
+      const pairs = video.inputs.map((input) => [
+        input.start_image_url,
+        input.end_image_url,
+      ]);
+      assert.deepEqual(pairs[0], [uploads[0], uploads[2]]);
+      for (let index = 1; index < pairs.length - 1; index += 1) {
+        assert.deepEqual(pairs[index], [uploads[index + 1], uploads[index + 2]]);
+      }
+      assert.deepEqual(pairs[16], [uploads[17], uploads[1]]);
       for (const input of video.inputs) {
         assert.equal(input.duration, "3");
         assert.equal(input.generate_audio, false);
         assert.equal("enable_safety_checker" in input, false);
       }
-      assert.deepEqual(previews, [1, 2, 3, 4]);
-      assert.deepEqual(joined, [{ clips: 5, boundaries: 6 }]);
+      assert.deepEqual(
+        previews,
+        Array.from({ length: 16 }, (_, index) => index + 1),
+      );
+      assert.deepEqual(joined, [{ clips: 17, boundaries: 18 }]);
       assert.deepEqual(
         messages.filter((message) => message.startsWith("Making keyframes")),
-        [
-          "Making keyframes 1/4",
-          "Making keyframes 2/4",
-          "Making keyframes 3/4",
-          "Making keyframes 4/4",
-        ],
+        Array.from(
+          { length: 16 },
+          (_, index) => `Making keyframes ${index + 1}/16`,
+        ),
       );
-      assert.ok(messages.includes("Clip 3/5"));
+      assert.ok(messages.includes("Clip 9/17"));
       assert.ok(messages.includes("Joining"));
       assert.equal(images.cancelled, 0);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("polls a saved still instead of paying for it again", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "morph-kf-resume-"));
+    const images = imageGateway();
+    const seen: string[] = [];
+    images.imageStatus = async (requestId: string) => {
+      seen.push(requestId);
+      return { status: "COMPLETED" as const };
+    };
+    const saves: string[] = [];
+    try {
+      await writeFile(path.join(directory, "start.jpg"), Buffer.from("start"));
+      await writeFile(path.join(directory, "end.jpg"), Buffer.from("end"));
+      await runKeyframePipeline({
+        startPath: path.join(directory, "start.jpg"),
+        endPath: path.join(directory, "end.jpg"),
+        region: "face",
+        workDir: directory,
+        hasKey: () => true,
+        sleep: async () => undefined,
+        upload: async () => "https://v3.fal.media/up.jpg",
+        images,
+        video: videoGateway(),
+        download: async (_url, dest) => {
+          await writeFile(dest, "bytes");
+        },
+        join: async ({ outputPath }) => {
+          await writeFile(outputPath, "joined");
+        },
+        onProgress() {},
+        recall: {
+          startUrl: "https://v3.fal.media/start.jpg",
+          endUrl: "https://v3.fal.media/end.jpg",
+          stillUrls: [],
+          pendingImage: { index: 0, requestId: "already-paid" },
+        },
+        saveRecall: async (ledger) => {
+          if (ledger.pendingImage) saves.push(ledger.pendingImage.requestId);
+        },
+      });
+      assert.equal(seen[0], "already-paid");
+      assert.equal(images.inputs.length, 15);
+      assert.equal(saves.includes("already-paid"), false);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -379,10 +436,10 @@ describe("runKeyframePipeline", () => {
         (error: unknown) => {
           assert.ok(error instanceof MorphError);
           assert.equal(error.kind, "safety");
-          assert.equal(error.stage, "keyframe 2/4");
+          assert.equal(error.stage, "keyframe 2/16");
           assert.equal(
             error.message,
-            "Blocked by the image safety filter while making keyframe 2 of 4. Try turning Smooth off or using different photos.",
+            "Blocked by the image safety filter while making keyframe 2 of 16. Try turning Smooth off or using different photos.",
           );
           return true;
         },
@@ -431,10 +488,10 @@ describe("runKeyframePipeline", () => {
           }),
         (error: unknown) => {
           assert.ok(error instanceof MorphError);
-          assert.equal(error.stage, "clip 3/5");
+          assert.equal(error.stage, "clip 3/17");
           assert.equal(
             error.message,
-            "Blocked by the video safety filter (clip 3 of 5). Try different photos.",
+            "Blocked by the video safety filter (clip 3 of 17). Try different photos.",
           );
           return true;
         },
